@@ -1,0 +1,180 @@
+import {
+  BOOKABLE_STATUSES,
+  DEFAULT_CUTOFF_MINUTES,
+  DHAKA_UTC_OFFSET_MS,
+  ONLINE_SALES_CHANNELS,
+  STAR_CINEPLEX_WEB_BASE
+} from "./constants.js";
+import type { MovieRecord, ShowRecord } from "./types.js";
+
+/**
+ * Parses a YYYY-MM-DD date and HH:MM (24h) Asia/Dhaka wall-clock time into UTC epoch ms.
+ * Uses pure UTC arithmetic so execution never depends on host OS timezone.
+ */
+export function parseDhakaDateTimeToUtcMs(date: string, time: string): number | null {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
+  const timeMatch = /^(\d{1,2}):(\d{2})$/.exec(time.trim());
+  if (!dateMatch || !timeMatch) {
+    return null;
+  }
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2]);
+
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59
+  ) {
+    return null;
+  }
+
+  const dhakaWallMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  return dhakaWallMs - DHAKA_UTC_OFFSET_MS;
+}
+
+/**
+ * Evaluates whether a show is currently bookable online on starcineplex.com.
+ */
+export function isShowBookable(
+  show: Pick<
+    ShowRecord,
+    | "status"
+    | "salesChannel"
+    | "onlineSeats"
+    | "availableSeats"
+    | "showDate"
+    | "showTime"
+    | "cutoffMinutes"
+  >,
+  nowUtcMs: number
+): boolean {
+  const statusNorm = show.status.trim().toLowerCase();
+  if (!BOOKABLE_STATUSES.has(statusNorm)) {
+    return false;
+  }
+
+  const channelNorm = show.salesChannel.trim().toLowerCase();
+  if (!ONLINE_SALES_CHANNELS.has(channelNorm)) {
+    return false;
+  }
+
+  if (show.onlineSeats <= 0 || show.availableSeats <= 0) {
+    return false;
+  }
+
+  const showStartUtcMs = parseDhakaDateTimeToUtcMs(show.showDate, show.showTime);
+  if (showStartUtcMs === null) {
+    return false;
+  }
+
+  const cutoffMin =
+    Number.isFinite(show.cutoffMinutes) && show.cutoffMinutes > 0
+      ? show.cutoffMinutes
+      : DEFAULT_CUTOFF_MINUTES;
+
+  return nowUtcMs < showStartUtcMs - cutoffMin * 60_000;
+}
+
+export function isComingSoonMovie(
+  movie: Pick<MovieRecord, "bdReleaseMode" | "releaseClassification">
+): boolean {
+  const mode = (movie.bdReleaseMode ?? "").trim().toLowerCase();
+  const classification = movie.releaseClassification.trim().toLowerCase();
+  return mode === "coming-soon" || classification === "comingsoon";
+}
+
+export function buildShowBookingUrl(showId: string): string {
+  return `${STAR_CINEPLEX_WEB_BASE}/shows/${encodeURIComponent(showId)}/seats`;
+}
+
+export function buildMovieUrl(slug: string): string {
+  return `${STAR_CINEPLEX_WEB_BASE}/movies/${encodeURIComponent(slug)}`;
+}
+
+export function formatTime12h(time24: string): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(time24.trim());
+  if (!match) {
+    return time24;
+  }
+  const hour24 = Number(match[1]);
+  const minute = match[2];
+  if (hour24 < 0 || hour24 > 23) {
+    return time24;
+  }
+  const suffix = hour24 >= 12 ? "PM" : "AM";
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${hour12}:${minute} ${suffix}`;
+}
+
+export function formatPriceBdt(
+  minBdt: number | null,
+  maxBdt: number | null
+): string | null {
+  if (minBdt === null && maxBdt === null) {
+    return null;
+  }
+  if (minBdt !== null && maxBdt !== null) {
+    return minBdt === maxBdt ? `BDT ${minBdt}` : `BDT ${minBdt}–${maxBdt}`;
+  }
+  const single = minBdt ?? maxBdt;
+  return single !== null ? `BDT ${single}` : null;
+}
+
+export function getDhakaDateString(utcMs: number, offsetDays = 0): string {
+  const shifted = new Date(utcMs + DHAKA_UTC_OFFSET_MS + offsetDays * 86_400_000);
+  const year = shifted.getUTCFullYear();
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(shifted.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+const WEEKDAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+export function getDhakaWeekDates(
+  utcMs: number,
+  days = 7
+): Array<{ date: string; dayShort: string; label: string }> {
+  const result: Array<{ date: string; dayShort: string; label: string }> = [];
+  for (let i = 0; i < days; i++) {
+    const shifted = new Date(utcMs + DHAKA_UTC_OFFSET_MS + i * 86_400_000);
+    const year = shifted.getUTCFullYear();
+    const month = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+    const day = String(shifted.getUTCDate()).padStart(2, "0");
+    const dayShort = WEEKDAYS_SHORT[shifted.getUTCDay()] ?? "Day";
+    result.push({
+      date: `${year}-${month}-${day}`,
+      dayShort,
+      label: `${dayShort} ${day}`
+    });
+  }
+  return result;
+}
+
+export function formatDhakaTimestamp(isoOrMs: string | number | null): string {
+  if (isoOrMs === null || isoOrMs === "") {
+    return "Never";
+  }
+  const utcMs =
+    typeof isoOrMs === "number" ? isoOrMs : Date.parse(isoOrMs);
+  if (!Number.isFinite(utcMs)) {
+    return String(isoOrMs);
+  }
+  const dhaka = new Date(utcMs + DHAKA_UTC_OFFSET_MS);
+  const year = dhaka.getUTCFullYear();
+  const month = String(dhaka.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(dhaka.getUTCDate()).padStart(2, "0");
+  const hour24 = dhaka.getUTCHours();
+  const minute = String(dhaka.getUTCMinutes()).padStart(2, "0");
+  const suffix = hour24 >= 12 ? "PM" : "AM";
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${year}-${month}-${day} ${hour12}:${minute} ${suffix} BST`;
+}

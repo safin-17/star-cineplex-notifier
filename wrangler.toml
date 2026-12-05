@@ -1,0 +1,12 @@
+name = "star-cineplex-notifier"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "star-cineplex-db"
+database_id = "6124c10c-0ae0-4d70-827f-4aab013ba60b"
+migrations_dir = "migrations"

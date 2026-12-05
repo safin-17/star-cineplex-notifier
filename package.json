@@ -1,0 +1,23 @@
+{
+  "name": "star-cineplex-notifier",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:live": "tsx scripts/local-check.ts",
+    "db:migrate:local": "wrangler d1 migrations apply star-cineplex-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply star-cineplex-db --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "@types/node": "^22.14.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1",
+    "wrangler": "^4.10.0"
+  }
+}
