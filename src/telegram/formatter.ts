@@ -1,6 +1,8 @@
 import {
   buildMovieUrl,
   buildShowBookingUrl,
+  formatDateDdMm,
+  formatDateDdMmYyyy,
   formatDhakaTimestamp,
   formatHumanDateLabel,
   formatPriceBdt,
@@ -72,7 +74,7 @@ export function formatEventMessage(
   if (event.eventType === "new_coming_soon") {
     const relDate = movie.localReleaseDate ?? movie.releaseDate;
     if (relDate) {
-      lines.push(`📅 Expected Release: <b>${escapeHtml(relDate)}</b>`);
+      lines.push(`📅 Expected Release: <b>${escapeHtml(formatDateDdMmYyyy(relDate))}</b>`);
     }
     if (movie.genres.length > 0) {
       lines.push(`🎭 Genres: ${escapeHtml(movie.genres.join(", "))}`);
@@ -145,7 +147,7 @@ export function formatEventMessage(
           return `${formatTime12h(s.showTime)}${fmt} (${s.availableSeats} seats)`;
         })
         .join(", ");
-      lines.push(`  • <b>${escapeHtml(date)}:</b> ${escapeHtml(slots)}`);
+      lines.push(`  • <b>${escapeHtml(formatDateDdMm(date))}:</b> ${escapeHtml(slots)}`);
     }
   }
 
@@ -171,7 +173,7 @@ export function formatEventMessage(
   for (const show of shows.slice(0, 3)) {
     const venue = venuesById[show.venueId];
     const code = venue?.shortCode ?? "";
-    const btnLabel = `🎟 Book ${formatTime12h(show.showTime)}${code ? ` (${code})` : ""} · ${show.showDate.slice(5)}`;
+    const btnLabel = `🎟 Book ${formatTime12h(show.showTime)}${code ? ` (${code})` : ""} · ${formatDateDdMm(show.showDate)}`;
     inlineKeyboard.push([
       { text: btnLabel, url: buildShowBookingUrl(show.id) }
     ]);
@@ -528,7 +530,7 @@ export function formatMovieShowtimesMessage(input: {
   const dayLabel = formatHumanDateLabel(activeDate, nowUtcMs);
   const lines = [
     `🎬 <b>${escapeHtml(movie.titleEn)}</b>`,
-    `📅 <b>${escapeHtml(dayLabel)} (${escapeHtml(activeDate.slice(5))})</b> · 🎛 ${escapeHtml(filterSummary)}`,
+    `📅 <b>${escapeHtml(dayLabel)} (${escapeHtml(formatDateDdMm(activeDate))})</b> · 🎛 ${escapeHtml(filterSummary)}`,
     ""
   ];
 
@@ -626,7 +628,7 @@ export function formatShowWatchPickerMessage(input: {
   const dayLabel = formatHumanDateLabel(selectedDate, nowUtcMs);
   const text = [
     `👀 <b>Watch Showtimes · ${escapeHtml(movie.titleEn)}</b>`,
-    `📅 <b>${escapeHtml(dayLabel)} (${escapeHtml(selectedDate.slice(5))})</b>`,
+    `📅 <b>${escapeHtml(dayLabel)} (${escapeHtml(formatDateDdMm(selectedDate))})</b>`,
     "",
     "Tap a showtime to get alerted if seats drop to <b>≤20 left</b> or if a sold-out show reopens:"
   ].join("\n");
@@ -711,7 +713,11 @@ export function formatWeekScheduleMessage(input: {
   const extraDates = Array.from(bookableByDate.keys())
     .filter((d) => !weekDateSet.has(d))
     .sort()
-    .map((d) => ({ date: d, dayShort: d.slice(5), label: d.slice(5) }));
+    .map((d) => ({
+      date: d,
+      dayShort: formatDateDdMm(d),
+      label: formatDateDdMm(d)
+    }));
   const allDays = [...weekDates, ...extraDates];
 
   const branchLabel = describeActiveFilters(filterSub, venues);
@@ -751,8 +757,8 @@ export function formatWeekScheduleMessage(input: {
       const human = formatHumanDateLabel(d.date, nowUtcMs);
       const dayDisplay =
         human === "Today" || human === "Tomorrow"
-          ? `${human} (${d.date.slice(5)})`
-          : `${d.dayShort} ${d.date.slice(5)}`;
+          ? `${human} (${formatDateDdMm(d.date)})`
+          : `${d.dayShort} ${formatDateDdMm(d.date)}`;
       if (dayShows.length > 0) {
         const mCount = new Set(dayShows.map((s) => s.movieId)).size;
         lines.push(
@@ -785,8 +791,8 @@ export function formatWeekScheduleMessage(input: {
   // Mode B: Selected Day Drill-Down
   const dayMeta = allDays.find((d) => d.date === selectedDate);
   const dayTitle = dayMeta
-    ? `${dayMeta.dayShort} ${selectedDate}`
-    : selectedDate;
+    ? `${dayMeta.dayShort} ${formatDateDdMm(selectedDate)}`
+    : formatDateDdMm(selectedDate);
   const dayShows = bookableByDate.get(selectedDate) ?? [];
 
   const byMovie = new Map<string, ShowRecord[]>();
@@ -871,9 +877,10 @@ export function formatComingSoonMessage(movies: MovieRecord[]): {
   const lines = [`📣 <b>Coming Soon (${comingSoon.length})</b>`, "<i>Tap any title for details &amp; watchlist:</i>", ""];
   const movieBtns: TelegramInlineButton[] = [];
   for (const m of comingSoon) {
-    const rel = m.localReleaseDate ?? m.releaseDate ?? "TBA";
+    const rel = m.localReleaseDate ?? m.releaseDate;
+    const relDisplay = rel ? formatDateDdMmYyyy(rel) : "TBA";
     lines.push(
-      `• <a href="${buildMovieUrl(m.slug)}"><b>${escapeHtml(m.titleEn)}</b></a> — ${escapeHtml(rel)}`
+      `• <a href="${buildMovieUrl(m.slug)}"><b>${escapeHtml(m.titleEn)}</b></a> — ${escapeHtml(relDisplay)}`
     );
     if (movieBtns.length < 8) {
       movieBtns.push({
@@ -939,9 +946,9 @@ export function formatWatchlistMessage(input: {
     for (const id of watchedSet) {
       const m = movieMap.get(id);
       if (m) {
-        const rel = m.localReleaseDate ?? m.releaseDate ?? "";
+        const rel = m.localReleaseDate ?? m.releaseDate;
         lines.push(
-          `⭐ <b>${escapeHtml(m.titleEn)}</b>${bookableIds.has(id) ? " (Bookable now)" : rel ? ` (${escapeHtml(rel)})` : ""}`
+          `⭐ <b>${escapeHtml(m.titleEn)}</b>${bookableIds.has(id) ? " (Bookable now)" : rel ? ` (${escapeHtml(formatDateDdMmYyyy(rel))})` : ""}`
         );
       }
     }
@@ -955,7 +962,7 @@ export function formatWatchlistMessage(input: {
       const mTitle = movieMap.get(s.movieId)?.titleEn ?? "Show";
       const vCode = venueMap.get(s.venueId)?.shortCode ?? "";
       lines.push(
-        `  • ${escapeHtml(mTitle)} · ${escapeHtml(vCode)} ${escapeHtml(s.showDate.slice(5))} ${escapeHtml(formatTime12h(s.showTime))} (${s.availableSeats} left)`
+        `  • ${escapeHtml(mTitle)} · ${escapeHtml(vCode)} ${escapeHtml(formatDateDdMm(s.showDate))} ${escapeHtml(formatTime12h(s.showTime))} (${s.availableSeats} left)`
       );
     }
   }
@@ -985,7 +992,7 @@ export function formatWatchlistMessage(input: {
     const vCode = venueMap.get(s.venueId)?.shortCode ?? "";
     inlineKeyboard.push([
       {
-        text: `❌ Stop watching ${vCode} ${s.showDate.slice(5)} ${formatTime12h(s.showTime)}`,
+        text: `❌ Stop watching ${vCode} ${formatDateDdMm(s.showDate)} ${formatTime12h(s.showTime)}`,
         callback_data: `wswatch:${s.id}`
       }
     ]);
@@ -1106,7 +1113,7 @@ export function formatMovieInfoMessage(input: {
   const lines = [
     `🎬 <b>${escapeHtml(movie.titleEn)}</b>`,
     metaParts.length > 0 ? `ℹ️ ${escapeHtml(metaParts.join(" · "))}` : "",
-    relDate ? `📅 Release: <b>${escapeHtml(relDate)}</b>` : ""
+    relDate ? `📅 Release: <b>${escapeHtml(formatDateDdMmYyyy(relDate))}</b>` : ""
   ].filter(Boolean);
 
   if (bookableShows.length > 0) {

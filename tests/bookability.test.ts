@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildMovieUrl,
   buildShowBookingUrl,
+  formatDateDdMm,
+  formatDateDdMmYyyy,
+  formatHumanDateLabel,
   formatPriceBdt,
   formatTime12h,
   isComingSoonMovie,
@@ -93,5 +96,12 @@ describe("bookability & formatting", () => {
     expect(formatPriceBdt(400, 650)).toBe("BDT 400–650");
     expect(formatPriceBdt(500, 500)).toBe("BDT 500");
     expect(formatPriceBdt(null, null)).toBeNull();
+
+    expect(formatDateDdMm("2026-12-08")).toBe("08/12");
+    expect(formatDateDdMmYyyy("2026-12-18")).toBe("18/12/2026");
+    const dec08Utc = Date.UTC(2026, 11, 8, 9, 0, 0);
+    expect(formatHumanDateLabel("2026-12-08", dec08Utc)).toBe("Today");
+    expect(formatHumanDateLabel("2026-12-09", dec08Utc)).toBe("Tomorrow");
+    expect(formatHumanDateLabel("2026-12-10", dec08Utc)).toBe("Thu 10/12");
   });
 });

@@ -176,6 +176,18 @@ export function getDhakaWeekDates(
   return result;
 }
 
+export function formatDateDdMm(dateStr: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!m) return dateStr;
+  return `${m[3]}/${m[2]}`;
+}
+
+export function formatDateDdMmYyyy(dateStr: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!m) return dateStr;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
 export function formatHumanDateLabel(
   dateStr: string,
   nowUtcMs: number
@@ -189,7 +201,7 @@ export function formatHumanDateLabel(
   const day = new Date(
     Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
   ).getUTCDay();
-  return `${WEEKDAYS_SHORT[day] ?? "Day"} ${m[3]}`;
+  return `${WEEKDAYS_SHORT[day] ?? "Day"} ${m[3]}/${m[2]}`;
 }
 
 export function formatDhakaTimestamp(isoOrMs: string | number | null): string {
@@ -209,5 +221,5 @@ export function formatDhakaTimestamp(isoOrMs: string | number | null): string {
   const minute = String(dhaka.getUTCMinutes()).padStart(2, "0");
   const suffix = hour24 >= 12 ? "PM" : "AM";
   const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
-  return `${year}-${month}-${day} ${hour12}:${minute} ${suffix} BST`;
+  return `${day}/${month}/${year} ${hour12}:${minute} ${suffix} BST`;
 }

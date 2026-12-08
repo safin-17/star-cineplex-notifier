@@ -1,5 +1,6 @@
 import {
   buildShowBookingUrl,
+  formatDateDdMm,
   formatDhakaTimestamp,
   formatTime12h
 } from "./bookability.js";
@@ -389,7 +390,7 @@ export async function runMonitorCheck(
           try {
             telegramCallsMade++;
             await input.telegram.sendSystemMessage(
-              `🔓 <b>SEATS FREED UP ON WATCHED SHOW!</b>\n<b>${escapeHtml(movieTitle)}</b>\n📍 ${escapeHtml(venueLabel)}\n📅 ${escapeHtml(show.showDate)} · <b>${escapeHtml(formatTime12h(show.showTime))}</b> (${show.availableSeats} seats)${seatLine}\n\n<a href="${showUrl}">🎟 Book Now on Star Cineplex</a>`,
+              `🔓 <b>SEATS FREED UP ON WATCHED SHOW!</b>\n<b>${escapeHtml(movieTitle)}</b>\n📍 ${escapeHtml(venueLabel)}\n📅 ${escapeHtml(formatDateDdMm(show.showDate))} · <b>${escapeHtml(formatTime12h(show.showTime))}</b> (${show.availableSeats} seats)${seatLine}\n\n<a href="${showUrl}">🎟 Book Now on Star Cineplex</a>`,
               watch.chatId
             );
             notificationsSent++;
@@ -417,7 +418,7 @@ export async function runMonitorCheck(
           try {
             telegramCallsMade++;
             await input.telegram.sendSystemMessage(
-              `🔥 <b>FILLING FAST! Only ${show.availableSeats} seats left!</b>\n<b>${escapeHtml(movieTitle)}</b>\n📍 ${escapeHtml(venueLabel)}\n📅 ${escapeHtml(show.showDate)} · <b>${escapeHtml(formatTime12h(show.showTime))}</b>${seatLine}\n\n<a href="${showUrl}">🎟 Book Before It Sells Out</a>`,
+              `🔥 <b>FILLING FAST! Only ${show.availableSeats} seats left!</b>\n<b>${escapeHtml(movieTitle)}</b>\n📍 ${escapeHtml(venueLabel)}\n📅 ${escapeHtml(formatDateDdMm(show.showDate))} · <b>${escapeHtml(formatTime12h(show.showTime))}</b>${seatLine}\n\n<a href="${showUrl}">🎟 Book Before It Sells Out</a>`,
               watch.chatId
             );
             notificationsSent++;

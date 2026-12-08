@@ -448,6 +448,18 @@ export function renderDashboardHtml(): string {
         .replace(/'/g, "&#39;");
     }
 
+    function fmtDdMm(dateStr) {
+      if (!dateStr) return "";
+      const p = String(dateStr).split("-");
+      return p.length === 3 ? p[2] + "/" + p[1] : dateStr;
+    }
+
+    function fmtDdMmYyyy(dateStr) {
+      if (!dateStr) return "TBA";
+      const p = String(dateStr).split("-");
+      return p.length === 3 ? p[2] + "/" + p[1] + "/" + p[0] : dateStr;
+    }
+
     function fmtBst(iso) {
       if (!iso) return "Never";
       const ms = Date.parse(iso);
@@ -460,7 +472,7 @@ export function renderDashboardHtml(): string {
       const min = String(d.getUTCMinutes()).padStart(2, "0");
       const suf = h24 >= 12 ? "PM" : "AM";
       const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-      return y + "-" + m + "-" + day + " " + h12 + ":" + min + " " + suf + " BST";
+      return day + "/" + m + "/" + y + " " + h12 + ":" + min + " " + suf + " BST";
     }
 
     function showToast(msg) {
@@ -556,7 +568,7 @@ export function renderDashboardHtml(): string {
               (m.posterUrl ? '<img class="spot-poster" src="' + esc(m.posterUrl) + '" alt="" loading="lazy" />' : '<div class="spot-poster"></div>') +
               '<div class="spot-body">' +
                 '<div class="spot-title" title="' + esc(m.titleEn) + '">' + esc(m.titleEn) + '</div>' +
-                '<div class="spot-date tabular">' + esc(m.releaseDate || "TBA") + '</div>' +
+                '<div class="spot-date tabular">' + esc(fmtDdMmYyyy(m.releaseDate)) + '</div>' +
               '</div>' +
             '</a>'
           ).join("") +
@@ -607,7 +619,7 @@ export function renderDashboardHtml(): string {
         const y = d.getUTCFullYear();
         const m = String(d.getUTCMonth() + 1).padStart(2, "0");
         const day = String(d.getUTCDate()).padStart(2, "0");
-        out.push({ date: y + "-" + m + "-" + day, label: days[d.getUTCDay()] + " " + m + "-" + day });
+        out.push({ date: y + "-" + m + "-" + day, label: days[d.getUTCDay()] + " " + day + "/" + m });
       }
       return out;
     }
@@ -674,7 +686,7 @@ export function renderDashboardHtml(): string {
                   b.shows.map((s) =>
                     '<div style="display:inline-flex;align-items:center;gap:4px;">' +
                       '<a class="slot-chip ' + (s.isBookable ? '' : 'slot-closed') + '" href="' + esc(s.bookingUrl) + '" target="_blank" rel="noopener">' +
-                        '<span class="tabular">' + esc(s.showDate.slice(5)) + ' · ' + esc(s.time12h) + '</span>' +
+                        '<span class="tabular">' + esc(fmtDdMm(s.showDate)) + ' · ' + esc(s.time12h) + '</span>' +
                         (s.format !== "2D" ? '<span class="pill pill-brand" style="padding:1px 6px;font-size:10px;">' + esc(s.format) + '</span>' : '') +
                         '<span class="slot-seats tabular">' + (s.isBookable ? esc(s.availableSeats) + ' seats' : 'Closed') + '</span>' +
                       '</a>' +
@@ -695,7 +707,7 @@ export function renderDashboardHtml(): string {
                   '</div>' +
                 '</div>' +
                 '<div class="movie-meta tabular">' +
-                  (m.releaseDate ? '<span>Release: ' + esc(m.releaseDate) + '</span>' : '') +
+                  (m.releaseDate ? '<span>Release: ' + esc(fmtDdMmYyyy(m.releaseDate)) + '</span>' : '') +
                   (m.bookableShowsCount > 0 ? '<span>· ' + esc(m.bookableShowsCount) + ' bookable shows</span>' : '') +
                   (m.totalAvailableSeats > 0 ? '<span>· ' + esc(m.totalAvailableSeats) + ' seats open</span>' : '') +
                   (priceStr ? '<span>· ' + esc(priceStr) + '</span>' : '') +
