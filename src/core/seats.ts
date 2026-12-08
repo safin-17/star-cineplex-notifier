@@ -145,3 +145,62 @@ export function findBestMiddleSeats(
     bestOptions
   };
 }
+
+/**
+ * Renders a compact, mobile-safe ASCII seat map for Telegram <pre> blocks.
+ * Legend: ★ = recommended middle seats, · = available, × = booked/unavailable, space = aisle.
+ */
+export function renderAsciiSeatMap(
+  availability: RawShowAvailability,
+  bestOptions: SeatBlockOption[]
+): string {
+  const allSeats = Array.isArray(availability.seats) ? availability.seats : [];
+  if (allSeats.length === 0) {
+    return "No seat layout available.";
+  }
+
+  const recommended = new Set<string>(bestOptions[0]?.labels ?? []);
+  const byRowCol = new Map<string, Map<number, RawSeat>>();
+  let minCol = Infinity;
+  let maxCol = -Infinity;
+
+  for (const s of allSeats) {
+    if (!s.row || !Number.isFinite(s.column)) continue;
+    const r = s.row.trim().toUpperCase();
+    if (s.column < minCol) minCol = s.column;
+    if (s.column > maxCol) maxCol = s.column;
+    let cols = byRowCol.get(r);
+    if (!cols) {
+      cols = new Map<number, RawSeat>();
+      byRowCol.set(r, cols);
+    }
+    cols.set(s.column, s);
+  }
+
+  const rows = Array.from(byRowCol.keys()).sort((a, b) => a.localeCompare(b));
+  const width = Math.max(10, maxCol - minCol + 1);
+  const screenText = "SCREEN";
+  const pad = Math.max(2, Math.floor((width - screenText.length) / 2));
+  const screenLine = `   ${"=".repeat(pad)} ${screenText} ${"=".repeat(pad)}`;
+
+  const lines: string[] = [screenLine];
+  for (const r of rows) {
+    const cols = byRowCol.get(r)!;
+    let rowChars = "";
+    for (let c = minCol; c <= maxCol; c++) {
+      const seat = cols.get(c);
+      if (!seat) {
+        rowChars += " ";
+      } else if (recommended.has(seat.label)) {
+        rowChars += "★";
+      } else if (isSeatSelectable(seat)) {
+        rowChars += "·";
+      } else {
+        rowChars += "×";
+      }
+    }
+    lines.push(`${r.padEnd(2)} ${rowChars}`);
+  }
+
+  return lines.join("\n");
+}

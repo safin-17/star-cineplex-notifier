@@ -20,6 +20,21 @@ export class TelegramApiError extends Error {
   }
 }
 
+export function isPermanentChatError(err: unknown): boolean {
+  if (!(err instanceof TelegramApiError)) return false;
+  if (err.statusCode === 403) return true;
+  if (err.statusCode === 400) {
+    const msg = err.message.toLowerCase();
+    return (
+      msg.includes("chat not found") ||
+      msg.includes("user is deactivated") ||
+      msg.includes("group chat was deactivated") ||
+      msg.includes("chat_id is empty")
+    );
+  }
+  return false;
+}
+
 export interface TelegramClientOptions {
   botToken: string;
   chatId: string;
@@ -174,11 +189,8 @@ export class TelegramClient implements TelegramNotifier {
         });
         return;
       } catch (err) {
-        // Do not fallback if chat blocked/kicked the bot (403) or chat not found (400)
-        if (
-          err instanceof TelegramApiError &&
-          (err.statusCode === 403 || err.statusCode === 400)
-        ) {
+        // Do not fallback if chat blocked/kicked the bot (403) or chat permanently gone
+        if (isPermanentChatError(err)) {
           throw err;
         }
         // Fallback to plain text message if Telegram rejects remote image URL

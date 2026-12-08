@@ -1,10 +1,13 @@
 import type {
   CheckRunRecord,
+  FormatFilter,
   MonitorSettings,
   MovieRecord,
   NotificationRecord,
   ShowRecord,
+  ShowWatchRecord,
   SubscriberRecord,
+  TimeSlotFilter,
   VenueRecord
 } from "../core/types.js";
 import type { StorageAdapter } from "./interface.js";
@@ -273,19 +276,22 @@ export class D1StorageAdapter implements StorageAdapter {
   async getMovies(): Promise<MovieRecord[]> {
     const { results } = await this.db
       .prepare(
-        "SELECT id, slug, title_en, title_bn, poster_url, release_date, local_release_date, bd_release_mode, release_classification, language, genres_json, duration, first_seen_at, last_seen_at, was_ever_bookable FROM movies"
+        "SELECT id, slug, title_en, title_bn, synopsis_en, poster_url, trailer_url, release_date, local_release_date, bd_release_mode, release_classification, language, certificate, genres_json, duration, first_seen_at, last_seen_at, was_ever_bookable FROM movies"
       )
       .all<{
         id: string;
         slug: string;
         title_en: string;
         title_bn: string;
+        synopsis_en: string;
         poster_url: string | null;
+        trailer_url: string | null;
         release_date: string | null;
         local_release_date: string | null;
         bd_release_mode: string | null;
         release_classification: string;
         language: string;
+        certificate: string;
         genres_json: string;
         duration: number;
         first_seen_at: string;
@@ -298,12 +304,15 @@ export class D1StorageAdapter implements StorageAdapter {
       slug: r.slug,
       titleEn: r.title_en,
       titleBn: r.title_bn,
+      synopsisEn: r.synopsis_en ?? "",
       posterUrl: r.poster_url,
+      trailerUrl: r.trailer_url ?? null,
       releaseDate: r.release_date,
       localReleaseDate: r.local_release_date,
       bdReleaseMode: r.bd_release_mode,
       releaseClassification: r.release_classification,
       language: r.language,
+      certificate: r.certificate ?? "",
       genres: parseJsonStringArray(r.genres_json),
       duration: r.duration,
       firstSeenAt: r.first_seen_at,
@@ -315,11 +324,11 @@ export class D1StorageAdapter implements StorageAdapter {
   async upsertMovies(movies: MovieRecord[]): Promise<void> {
     if (movies.length === 0) return;
 
-    // 15 cols * 6 rows = 90 bound params (D1 max 100 params per query)
+    // 18 cols * 5 rows = 90 bound params (D1 max 100 params per query)
     const stmts: D1PreparedStatement[] = [];
-    for (const chunk of chunkArray(movies, 6)) {
+    for (const chunk of chunkArray(movies, 5)) {
       const placeholders = chunk
-        .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .join(", ");
       const params: unknown[] = [];
       for (const m of chunk) {
@@ -328,12 +337,15 @@ export class D1StorageAdapter implements StorageAdapter {
           m.slug,
           m.titleEn,
           m.titleBn,
+          m.synopsisEn,
           m.posterUrl,
+          m.trailerUrl,
           m.releaseDate,
           m.localReleaseDate,
           m.bdReleaseMode,
           m.releaseClassification,
           m.language,
+          m.certificate,
           JSON.stringify(m.genres),
           m.duration,
           m.firstSeenAt,
@@ -344,18 +356,21 @@ export class D1StorageAdapter implements StorageAdapter {
       stmts.push(
         this.db
           .prepare(
-            `INSERT INTO movies (id, slug, title_en, title_bn, poster_url, release_date, local_release_date, bd_release_mode, release_classification, language, genres_json, duration, first_seen_at, last_seen_at, was_ever_bookable)
+            `INSERT INTO movies (id, slug, title_en, title_bn, synopsis_en, poster_url, trailer_url, release_date, local_release_date, bd_release_mode, release_classification, language, certificate, genres_json, duration, first_seen_at, last_seen_at, was_ever_bookable)
              VALUES ${placeholders}
              ON CONFLICT(id) DO UPDATE SET
                slug = excluded.slug,
                title_en = excluded.title_en,
                title_bn = excluded.title_bn,
+               synopsis_en = excluded.synopsis_en,
                poster_url = excluded.poster_url,
+               trailer_url = excluded.trailer_url,
                release_date = excluded.release_date,
                local_release_date = excluded.local_release_date,
                bd_release_mode = excluded.bd_release_mode,
                release_classification = excluded.release_classification,
                language = excluded.language,
+               certificate = excluded.certificate,
                genres_json = excluded.genres_json,
                duration = excluded.duration,
                last_seen_at = excluded.last_seen_at,
@@ -646,6 +661,12 @@ export class D1StorageAdapter implements StorageAdapter {
     title: string;
     preferred_branch_ids: string;
     preferred_seat_count: number;
+    watchlist_movie_ids: string;
+    watchlist_only: number;
+    preferred_format: string;
+    preferred_time_slot: string;
+    weekend_only: number;
+    max_price_bdt: number | null;
     notify_coming_soon: number;
     notify_new_showtime: number;
     notify_reopened: number;
@@ -659,6 +680,12 @@ export class D1StorageAdapter implements StorageAdapter {
       title: r.title,
       preferredBranchIds: parseJsonStringArray(r.preferred_branch_ids),
       preferredSeatCount: Math.min(6, Math.max(1, r.preferred_seat_count || 2)),
+      watchlistMovieIds: parseJsonStringArray(r.watchlist_movie_ids),
+      watchlistOnly: r.watchlist_only === 1,
+      preferredFormat: (r.preferred_format || "all") as FormatFilter,
+      preferredTimeSlot: (r.preferred_time_slot || "all") as TimeSlotFilter,
+      weekendOnly: r.weekend_only === 1,
+      maxPriceBdt: r.max_price_bdt ?? null,
       notifyComingSoon: r.notify_coming_soon === 1,
       notifyNewShowtime: r.notify_new_showtime === 1,
       notifyReopened: r.notify_reopened === 1,
@@ -671,7 +698,7 @@ export class D1StorageAdapter implements StorageAdapter {
   async getSubscriber(chatId: string): Promise<SubscriberRecord | null> {
     const row = await this.db
       .prepare(
-        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE chat_id = ? LIMIT 1"
+        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE chat_id = ? LIMIT 1"
       )
       .bind(String(chatId))
       .first<{
@@ -680,6 +707,12 @@ export class D1StorageAdapter implements StorageAdapter {
         title: string;
         preferred_branch_ids: string;
         preferred_seat_count: number;
+        watchlist_movie_ids: string;
+        watchlist_only: number;
+        preferred_format: string;
+        preferred_time_slot: string;
+        weekend_only: number;
+        max_price_bdt: number | null;
         notify_coming_soon: number;
         notify_new_showtime: number;
         notify_reopened: number;
@@ -693,7 +726,7 @@ export class D1StorageAdapter implements StorageAdapter {
   async getActiveSubscribers(): Promise<SubscriberRecord[]> {
     const { results } = await this.db
       .prepare(
-        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE is_active = 1 ORDER BY created_at ASC"
+        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE is_active = 1 ORDER BY created_at ASC"
       )
       .all<{
         chat_id: string;
@@ -701,6 +734,12 @@ export class D1StorageAdapter implements StorageAdapter {
         title: string;
         preferred_branch_ids: string;
         preferred_seat_count: number;
+        watchlist_movie_ids: string;
+        watchlist_only: number;
+        preferred_format: string;
+        preferred_time_slot: string;
+        weekend_only: number;
+        max_price_bdt: number | null;
         notify_coming_soon: number;
         notify_new_showtime: number;
         notify_reopened: number;
@@ -714,13 +753,19 @@ export class D1StorageAdapter implements StorageAdapter {
   async upsertSubscriber(sub: SubscriberRecord): Promise<SubscriberRecord> {
     await this.db
       .prepare(
-        `INSERT INTO subscribers (chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO subscribers (chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(chat_id) DO UPDATE SET
            chat_type = excluded.chat_type,
            title = CASE WHEN excluded.title != '' THEN excluded.title ELSE subscribers.title END,
            preferred_branch_ids = excluded.preferred_branch_ids,
            preferred_seat_count = excluded.preferred_seat_count,
+           watchlist_movie_ids = excluded.watchlist_movie_ids,
+           watchlist_only = excluded.watchlist_only,
+           preferred_format = excluded.preferred_format,
+           preferred_time_slot = excluded.preferred_time_slot,
+           weekend_only = excluded.weekend_only,
+           max_price_bdt = excluded.max_price_bdt,
            notify_coming_soon = excluded.notify_coming_soon,
            notify_new_showtime = excluded.notify_new_showtime,
            notify_reopened = excluded.notify_reopened,
@@ -733,6 +778,12 @@ export class D1StorageAdapter implements StorageAdapter {
         sub.title,
         JSON.stringify(sub.preferredBranchIds),
         Math.min(6, Math.max(1, Math.trunc(sub.preferredSeatCount))),
+        JSON.stringify(sub.watchlistMovieIds),
+        sub.watchlistOnly ? 1 : 0,
+        sub.preferredFormat,
+        sub.preferredTimeSlot,
+        sub.weekendOnly ? 1 : 0,
+        sub.maxPriceBdt,
         sub.notifyComingSoon ? 1 : 0,
         sub.notifyNewShowtime ? 1 : 0,
         sub.notifyReopened ? 1 : 0,
@@ -757,6 +808,9 @@ export class D1StorageAdapter implements StorageAdapter {
       preferredBranchIds: patch.preferredBranchIds
         ? [...patch.preferredBranchIds]
         : existing.preferredBranchIds,
+      watchlistMovieIds: patch.watchlistMovieIds
+        ? [...patch.watchlistMovieIds]
+        : existing.watchlistMovieIds,
       preferredSeatCount:
         patch.preferredSeatCount !== undefined
           ? Math.min(6, Math.max(1, Math.trunc(patch.preferredSeatCount)))
@@ -764,5 +818,87 @@ export class D1StorageAdapter implements StorageAdapter {
       updatedAt: patch.updatedAt ?? new Date().toISOString()
     };
     return this.upsertSubscriber(merged);
+  }
+
+  async getShowWatches(): Promise<ShowWatchRecord[]> {
+    const { results } = await this.db
+      .prepare(
+        "SELECT chat_id, show_id, low_seat_threshold, last_alerted_state, created_at FROM show_watches"
+      )
+      .all<{
+        chat_id: string;
+        show_id: string;
+        low_seat_threshold: number;
+        last_alerted_state: string;
+        created_at: string;
+      }>();
+    return results.map((r) => ({
+      chatId: r.chat_id,
+      showId: r.show_id,
+      lowSeatThreshold: r.low_seat_threshold,
+      lastAlertedState: (r.last_alerted_state || "") as ShowWatchRecord["lastAlertedState"],
+      createdAt: r.created_at
+    }));
+  }
+
+  async getShowWatchesByChat(chatId: string): Promise<ShowWatchRecord[]> {
+    const { results } = await this.db
+      .prepare(
+        "SELECT chat_id, show_id, low_seat_threshold, last_alerted_state, created_at FROM show_watches WHERE chat_id = ?"
+      )
+      .bind(String(chatId))
+      .all<{
+        chat_id: string;
+        show_id: string;
+        low_seat_threshold: number;
+        last_alerted_state: string;
+        created_at: string;
+      }>();
+    return results.map((r) => ({
+      chatId: r.chat_id,
+      showId: r.show_id,
+      lowSeatThreshold: r.low_seat_threshold,
+      lastAlertedState: (r.last_alerted_state || "") as ShowWatchRecord["lastAlertedState"],
+      createdAt: r.created_at
+    }));
+  }
+
+  async upsertShowWatch(watch: ShowWatchRecord): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO show_watches (chat_id, show_id, low_seat_threshold, last_alerted_state, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(chat_id, show_id) DO UPDATE SET
+           low_seat_threshold = excluded.low_seat_threshold,
+           last_alerted_state = excluded.last_alerted_state`
+      )
+      .bind(
+        String(watch.chatId),
+        watch.showId,
+        watch.lowSeatThreshold,
+        watch.lastAlertedState,
+        watch.createdAt
+      )
+      .run();
+  }
+
+  async deleteShowWatch(chatId: string, showId: string): Promise<void> {
+    await this.db
+      .prepare("DELETE FROM show_watches WHERE chat_id = ? AND show_id = ?")
+      .bind(String(chatId), showId)
+      .run();
+  }
+
+  async deleteShowWatchesByShowIds(showIds: string[]): Promise<void> {
+    if (showIds.length === 0) return;
+    const stmts = chunkArray(showIds, 50).map((chunk) => {
+      const placeholders = chunk.map(() => "?").join(", ");
+      return this.db
+        .prepare(`DELETE FROM show_watches WHERE show_id IN (${placeholders})`)
+        .bind(...chunk);
+    });
+    for (const batch of chunkArray(stmts, 20)) {
+      await this.db.batch(batch);
+    }
   }
 }

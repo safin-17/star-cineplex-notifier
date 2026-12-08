@@ -94,12 +94,15 @@ function moviesDiffer(a: MovieRecord, b: MovieRecord): boolean {
     a.slug !== b.slug ||
     a.titleEn !== b.titleEn ||
     a.titleBn !== b.titleBn ||
+    a.synopsisEn !== b.synopsisEn ||
     a.posterUrl !== b.posterUrl ||
+    a.trailerUrl !== b.trailerUrl ||
     a.releaseDate !== b.releaseDate ||
     a.localReleaseDate !== b.localReleaseDate ||
     a.bdReleaseMode !== b.bdReleaseMode ||
     a.releaseClassification !== b.releaseClassification ||
     a.language !== b.language ||
+    a.certificate !== b.certificate ||
     a.duration !== b.duration ||
     a.wasEverBookable !== b.wasEverBookable ||
     a.genres.join(",") !== b.genres.join(",")

@@ -18,12 +18,15 @@ export interface RawMovie {
   id: string;
   title?: LocalizedText | string | null;
   slug: string;
+  synopsis?: LocalizedText | string | null;
   posterUrl?: string | null;
+  trailerUrl?: string | null;
   releaseDate?: string | null;
   localReleaseDate?: string | null;
   bdReleaseMode?: string | null;
   releaseClassification?: string | null;
   language?: string | null;
+  certificate?: string | null;
   genres?: string[] | null;
   duration?: number | null;
 }
@@ -74,12 +77,15 @@ export interface MovieRecord {
   slug: string;
   titleEn: string;
   titleBn: string;
+  synopsisEn: string;
   posterUrl: string | null;
+  trailerUrl: string | null;
   releaseDate: string | null;
   localReleaseDate: string | null;
   bdReleaseMode: string | null;
   releaseClassification: string;
   language: string;
+  certificate: string;
   genres: string[];
   duration: number;
   firstSeenAt: string;
@@ -160,6 +166,7 @@ export interface DetectedEvent {
   bookingUrl: string;
   summary: string;
   seatRecommendations?: ShowSeatRecommendation[];
+  isWatchlistHit?: boolean;
 }
 
 export interface NotificationRecord {
@@ -207,18 +214,35 @@ export interface MonitorSettings {
   consecutiveErrors: number;
 }
 
+export type FormatFilter = "all" | "2D" | "3D";
+export type TimeSlotFilter = "all" | "morning" | "afternoon" | "evening" | "night";
+
 export interface SubscriberRecord {
   chatId: string;
   chatType: string;
   title: string;
   preferredBranchIds: string[];
   preferredSeatCount: number;
+  watchlistMovieIds: string[];
+  watchlistOnly: boolean;
+  preferredFormat: FormatFilter;
+  preferredTimeSlot: TimeSlotFilter;
+  weekendOnly: boolean;
+  maxPriceBdt: number | null;
   notifyComingSoon: boolean;
   notifyNewShowtime: boolean;
   notifyReopened: boolean;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ShowWatchRecord {
+  chatId: string;
+  showId: string;
+  lowSeatThreshold: number;
+  lastAlertedState: "" | "low_seats" | "sold_out" | "reopened";
+  createdAt: string;
 }
 
 export interface MonitorRunResult {

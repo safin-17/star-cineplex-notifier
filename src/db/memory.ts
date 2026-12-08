@@ -4,6 +4,7 @@ import type {
   MovieRecord,
   NotificationRecord,
   ShowRecord,
+  ShowWatchRecord,
   SubscriberRecord,
   VenueRecord
 } from "../core/types.js";
@@ -42,6 +43,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
   private notificationKeys = new Set<string>();
   private checkRuns: CheckRunRecord[] = [];
   private subscribers = new Map<string, SubscriberRecord>();
+  private showWatches = new Map<string, ShowWatchRecord>();
   private nextNotifId = 1;
   private nextRunId = 1;
 
@@ -192,13 +194,23 @@ export class InMemoryStorageAdapter implements StorageAdapter {
 
   async getSubscriber(chatId: string): Promise<SubscriberRecord | null> {
     const s = this.subscribers.get(String(chatId));
-    return s ? { ...s, preferredBranchIds: [...s.preferredBranchIds] } : null;
+    return s
+      ? {
+          ...s,
+          preferredBranchIds: [...s.preferredBranchIds],
+          watchlistMovieIds: [...s.watchlistMovieIds]
+        }
+      : null;
   }
 
   async getActiveSubscribers(): Promise<SubscriberRecord[]> {
     return Array.from(this.subscribers.values())
       .filter((s) => s.isActive)
-      .map((s) => ({ ...s, preferredBranchIds: [...s.preferredBranchIds] }));
+      .map((s) => ({
+        ...s,
+        preferredBranchIds: [...s.preferredBranchIds],
+        watchlistMovieIds: [...s.watchlistMovieIds]
+      }));
   }
 
   async upsertSubscriber(sub: SubscriberRecord): Promise<SubscriberRecord> {
@@ -206,10 +218,20 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       ...sub,
       chatId: String(sub.chatId),
       preferredBranchIds: [...sub.preferredBranchIds],
+      watchlistMovieIds: [...(sub.watchlistMovieIds ?? [])],
+      watchlistOnly: Boolean(sub.watchlistOnly),
+      preferredFormat: sub.preferredFormat ?? "all",
+      preferredTimeSlot: sub.preferredTimeSlot ?? "all",
+      weekendOnly: Boolean(sub.weekendOnly),
+      maxPriceBdt: sub.maxPriceBdt ?? null,
       preferredSeatCount: Math.min(6, Math.max(1, Math.trunc(sub.preferredSeatCount)))
     };
     this.subscribers.set(copy.chatId, copy);
-    return { ...copy, preferredBranchIds: [...copy.preferredBranchIds] };
+    return {
+      ...copy,
+      preferredBranchIds: [...copy.preferredBranchIds],
+      watchlistMovieIds: [...copy.watchlistMovieIds]
+    };
   }
 
   async updateSubscriber(
@@ -225,7 +247,39 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       preferredBranchIds: patch.preferredBranchIds
         ? [...patch.preferredBranchIds]
         : existing.preferredBranchIds,
+      watchlistMovieIds: patch.watchlistMovieIds
+        ? [...patch.watchlistMovieIds]
+        : existing.watchlistMovieIds,
       updatedAt: patch.updatedAt ?? new Date().toISOString()
     });
+  }
+
+  async getShowWatches(): Promise<ShowWatchRecord[]> {
+    return Array.from(this.showWatches.values()).map((w) => ({ ...w }));
+  }
+
+  async getShowWatchesByChat(chatId: string): Promise<ShowWatchRecord[]> {
+    const cid = String(chatId);
+    return Array.from(this.showWatches.values())
+      .filter((w) => w.chatId === cid)
+      .map((w) => ({ ...w }));
+  }
+
+  async upsertShowWatch(watch: ShowWatchRecord): Promise<void> {
+    const key = `${watch.chatId}:${watch.showId}`;
+    this.showWatches.set(key, { ...watch, chatId: String(watch.chatId) });
+  }
+
+  async deleteShowWatch(chatId: string, showId: string): Promise<void> {
+    this.showWatches.delete(`${String(chatId)}:${showId}`);
+  }
+
+  async deleteShowWatchesByShowIds(showIds: string[]): Promise<void> {
+    const set = new Set(showIds);
+    for (const [key, w] of this.showWatches.entries()) {
+      if (set.has(w.showId)) {
+        this.showWatches.delete(key);
+      }
+    }
   }
 }

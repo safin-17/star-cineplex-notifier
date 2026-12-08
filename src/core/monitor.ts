@@ -1,6 +1,7 @@
 import {
   buildShowBookingUrl,
-  formatDhakaTimestamp
+  formatDhakaTimestamp,
+  formatTime12h
 } from "./bookability.js";
 import {
   CONSECUTIVE_ERROR_ALERT_THRESHOLD,
@@ -8,6 +9,7 @@ import {
   VENUES_SYNC_INTERVAL_MS
 } from "./constants.js";
 import { detectChanges } from "./diff.js";
+import { matchesSubscriberShowFilters } from "./filters.js";
 import type { KicholeClient } from "./kichole.js";
 import { findBestMiddleSeats } from "./seats.js";
 import type {
@@ -19,7 +21,8 @@ import type {
   SubscriberRecord
 } from "./types.js";
 import type { StorageAdapter } from "../db/interface.js";
-import { TelegramApiError, type TelegramNotifier } from "../telegram/client.js";
+import { isPermanentChatError, type TelegramNotifier } from "../telegram/client.js";
+import { escapeHtml } from "../telegram/formatter.js";
 
 export interface RunMonitorCheckInput {
   client: KicholeClient;
@@ -140,6 +143,12 @@ export async function runMonitorCheck(
           title: "Owner",
           preferredBranchIds: settings.preferredBranchIds,
           preferredSeatCount: settings.preferredSeatCount,
+          watchlistMovieIds: [],
+          watchlistOnly: false,
+          preferredFormat: "all",
+          preferredTimeSlot: "all",
+          weekendOnly: false,
+          maxPriceBdt: null,
           notifyComingSoon: settings.notifyComingSoon,
           notifyNewShowtime: settings.notifyNewShowtime,
           notifyReopened: settings.notifyReopened,
@@ -200,6 +209,12 @@ export async function runMonitorCheck(
                   title: "Owner",
                   preferredBranchIds: settings.preferredBranchIds,
                   preferredSeatCount: settings.preferredSeatCount,
+                  watchlistMovieIds: [],
+                  watchlistOnly: false,
+                  preferredFormat: "all",
+                  preferredTimeSlot: "all",
+                  weekendOnly: false,
+                  maxPriceBdt: null,
                   notifyComingSoon: settings.notifyComingSoon,
                   notifyNewShowtime: settings.notifyNewShowtime,
                   notifyReopened: settings.notifyReopened,
@@ -221,11 +236,18 @@ export async function runMonitorCheck(
           if (event.eventType === "show_reopened" && !sub.notifyReopened) {
             continue;
           }
+          if (
+            sub.watchlistOnly &&
+            !sub.watchlistMovieIds.includes(event.movie.id)
+          ) {
+            continue;
+          }
 
           let subShows = event.shows;
-          if (event.shows.length > 0 && sub.preferredBranchIds.length > 0) {
-            const allowed = new Set(sub.preferredBranchIds);
-            subShows = event.shows.filter((s) => allowed.has(s.venueId));
+          if (event.shows.length > 0) {
+            subShows = event.shows.filter((s) =>
+              matchesSubscriberShowFilters(s, sub)
+            );
             if (subShows.length === 0) {
               continue;
             }
@@ -234,6 +256,7 @@ export async function runMonitorCheck(
           const subEvent: DetectedEvent = {
             ...event,
             shows: subShows,
+            isWatchlistHit: sub.watchlistMovieIds.includes(event.movie.id),
             bookingUrl:
               subShows.length > 0
                 ? buildShowBookingUrl(subShows[0]!.id)
@@ -274,10 +297,7 @@ export async function runMonitorCheck(
             notificationsSent++;
           } catch (err) {
             lastError = err instanceof Error ? err.message : String(err);
-            if (
-              err instanceof TelegramApiError &&
-              (err.statusCode === 403 || err.statusCode === 400)
-            ) {
+            if (isPermanentChatError(err)) {
               await input.storage
                 .updateSubscriber(sub.chatId, { isActive: false })
                 .catch(() => {});
@@ -307,6 +327,113 @@ export async function runMonitorCheck(
         errorMessage: status === "failed" ? lastError : null,
         createdAt: startedAt
       });
+    }
+
+    // Evaluate specific show watches ("Filling Fast" & sold-out -> reopened seat drops)
+    const allWatches = await input.storage.getShowWatches();
+    if (allWatches.length > 0 && currShows.length > 0) {
+      const currShowMap = new Map(currShows.map((s) => [s.id, s]));
+      const movieMap = new Map(currMovies.map((m) => [m.id, m]));
+      const venueMap = new Map(venues.map((v) => [v.id, v]));
+      const subMap = new Map(activeSubscribers.map((s) => [s.chatId, s]));
+      const expiredWatchShowIds = Array.from(
+        new Set(
+          allWatches
+            .filter((w) => !currShowMap.has(w.showId))
+            .map((w) => w.showId)
+        )
+      );
+      if (expiredWatchShowIds.length > 0) {
+        await input.storage
+          .deleteShowWatchesByShowIds(expiredWatchShowIds)
+          .catch(() => {});
+      }
+
+      for (const watch of allWatches) {
+        const show = currShowMap.get(watch.showId);
+        if (!show) continue;
+        const movie = movieMap.get(show.movieId);
+        const venue = venueMap.get(show.venueId);
+        const movieTitle = movie?.titleEn ?? "Star Cineplex Show";
+        const venueLabel = venue
+          ? `${venue.nameEn} (${venue.shortCode})`
+          : show.venueId;
+        const showUrl = buildShowBookingUrl(show.id);
+
+        if (show.availableSeats <= 0 || !show.isBookable) {
+          if (
+            show.availableSeats <= 0 &&
+            watch.lastAlertedState !== "sold_out"
+          ) {
+            await input.storage.upsertShowWatch({
+              ...watch,
+              lastAlertedState: "sold_out"
+            });
+          }
+          continue;
+        }
+
+        if (!input.telegram || telegramCallsMade >= maxTelegramCallsPerRun) {
+          continue;
+        }
+
+        const seatCount = subMap.get(watch.chatId)?.preferredSeatCount ?? settings.preferredSeatCount;
+
+        if (watch.lastAlertedState === "sold_out") {
+          const avail = await getCachedAvailability(show.id);
+          const rec = avail ? findBestMiddleSeats(avail, seatCount) : null;
+          const seatLine =
+            rec && rec.bestOptions.length > 0
+              ? `\n🎯 Best ${seatCount} middle seats: <b>${escapeHtml(rec.bestOptions[0]!.labels.join(", "))}</b>`
+              : "";
+          try {
+            telegramCallsMade++;
+            await input.telegram.sendSystemMessage(
+              `🔓 <b>SEATS FREED UP ON WATCHED SHOW!</b>\n<b>${escapeHtml(movieTitle)}</b>\n📍 ${escapeHtml(venueLabel)}\n📅 ${escapeHtml(show.showDate)} · <b>${escapeHtml(formatTime12h(show.showTime))}</b> (${show.availableSeats} seats)${seatLine}\n\n<a href="${showUrl}">🎟 Book Now on Star Cineplex</a>`,
+              watch.chatId
+            );
+            notificationsSent++;
+            await input.storage.upsertShowWatch({
+              ...watch,
+              lastAlertedState: "reopened"
+            });
+          } catch (err) {
+            if (isPermanentChatError(err)) {
+              await input.storage
+                .deleteShowWatch(watch.chatId, watch.showId)
+                .catch(() => {});
+            }
+          }
+        } else if (
+          show.availableSeats <= watch.lowSeatThreshold &&
+          watch.lastAlertedState !== "low_seats"
+        ) {
+          const avail = await getCachedAvailability(show.id);
+          const rec = avail ? findBestMiddleSeats(avail, seatCount) : null;
+          const seatLine =
+            rec && rec.bestOptions.length > 0
+              ? `\n🎯 Best ${seatCount} middle seats: <b>${escapeHtml(rec.bestOptions[0]!.labels.join(", "))}</b>`
+              : "";
+          try {
+            telegramCallsMade++;
+            await input.telegram.sendSystemMessage(
+              `🔥 <b>FILLING FAST! Only ${show.availableSeats} seats left!</b>\n<b>${escapeHtml(movieTitle)}</b>\n📍 ${escapeHtml(venueLabel)}\n📅 ${escapeHtml(show.showDate)} · <b>${escapeHtml(formatTime12h(show.showTime))}</b>${seatLine}\n\n<a href="${showUrl}">🎟 Book Before It Sells Out</a>`,
+              watch.chatId
+            );
+            notificationsSent++;
+            await input.storage.upsertShowWatch({
+              ...watch,
+              lastAlertedState: "low_seats"
+            });
+          } catch (err) {
+            if (isPermanentChatError(err)) {
+              await input.storage
+                .deleteShowWatch(watch.chatId, watch.showId)
+                .catch(() => {});
+            }
+          }
+        }
+      }
     }
 
     // Recovery alert if we previously crossed the error threshold

@@ -2,9 +2,11 @@ import type { KicholeClient } from "../core/kichole.js";
 import { runMonitorCheck } from "../core/monitor.js";
 import { findBestMiddleSeats } from "../core/seats.js";
 import type {
+  FormatFilter,
   MonitorSettings,
   SeatBlockOption,
-  SubscriberRecord
+  SubscriberRecord,
+  TimeSlotFilter
 } from "../core/types.js";
 import type { StorageAdapter } from "../db/interface.js";
 import { TelegramApiError, type TelegramClient } from "./client.js";
@@ -13,11 +15,15 @@ import {
   escapeHtml,
   formatBranchesMessage,
   formatComingSoonMessage,
+  formatFiltersMessage,
   formatHelpMessage,
+  formatMovieInfoMessage,
   formatMovieShowtimesMessage,
   formatNowShowingMessage,
+  formatSeatMapPreviewMessage,
   formatSeatsPickerMessage,
   formatStatusMessage,
+  formatWatchlistMessage,
   formatWeekScheduleMessage,
   type TelegramInlineKeyboard
 } from "./formatter.js";
@@ -109,6 +115,12 @@ async function ensureSubscriber(
     title: chatLabel(chat),
     preferredBranchIds: [],
     preferredSeatCount: settings.preferredSeatCount,
+    watchlistMovieIds: [],
+    watchlistOnly: false,
+    preferredFormat: "all",
+    preferredTimeSlot: "all",
+    weekendOnly: false,
+    maxPriceBdt: null,
     notifyComingSoon: true,
     notifyNewShowtime: true,
     notifyReopened: true,
@@ -141,6 +153,12 @@ export async function handleTelegramUpdate(
         preferredBranchIds: existing?.preferredBranchIds ?? [],
         preferredSeatCount:
           existing?.preferredSeatCount ?? settings.preferredSeatCount,
+        watchlistMovieIds: existing?.watchlistMovieIds ?? [],
+        watchlistOnly: existing?.watchlistOnly ?? false,
+        preferredFormat: existing?.preferredFormat ?? "all",
+        preferredTimeSlot: existing?.preferredTimeSlot ?? "all",
+        weekendOnly: existing?.weekendOnly ?? false,
+        maxPriceBdt: existing?.maxPriceBdt ?? null,
         notifyComingSoon: existing?.notifyComingSoon ?? true,
         notifyNewShowtime: existing?.notifyNewShowtime ?? true,
         notifyReopened: existing?.notifyReopened ?? true,
@@ -199,6 +217,7 @@ export async function handleTelegramUpdate(
         shows,
         venues,
         settings,
+        subscriber: sub,
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount
       });
@@ -228,6 +247,7 @@ export async function handleTelegramUpdate(
         movies,
         shows,
         venues,
+        subscriber: sub,
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount,
         selectedDate,
@@ -235,6 +255,252 @@ export async function handleTelegramUpdate(
         nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id);
+      await safeEditMessage(
+        telegram,
+        chatId,
+        messageId,
+        view.text,
+        view.inlineKeyboard
+      );
+      return { handled: true, action: data };
+    }
+
+    if (data === "nav:watch" || data === "wonly:toggle" || data.startsWith("wtog:")) {
+      const [settings, venues, movies, shows, watchedShows] = await Promise.all([
+        storage.getSettings(),
+        storage.getVenues(),
+        storage.getMovies(),
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
+      ]);
+      let sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      let cbNote: string | undefined;
+
+      if (data === "wonly:toggle") {
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            watchlistOnly: !sub.watchlistOnly,
+            updatedAt: nowIso
+          })) ?? sub;
+        cbNote = sub.watchlistOnly
+          ? "Watchlist-Only mode ON"
+          : "Watchlist-Only mode OFF";
+      } else if (data.startsWith("wtog:")) {
+        const movieId = data.slice("wtog:".length).trim();
+        const set = new Set(sub.watchlistMovieIds);
+        if (set.has(movieId)) {
+          set.delete(movieId);
+          cbNote = "Removed from Watchlist";
+        } else {
+          set.add(movieId);
+          cbNote = "Added to Watchlist";
+        }
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            watchlistMovieIds: Array.from(set),
+            updatedAt: nowIso
+          })) ?? sub;
+      }
+
+      const view = formatWatchlistMessage({
+        movies,
+        shows,
+        venues,
+        subscriber: sub,
+        watchedShows
+      });
+      await telegram.answerCallbackQuery(cb.id, cbNote);
+      await safeEditMessage(
+        telegram,
+        chatId,
+        messageId,
+        view.text,
+        view.inlineKeyboard
+      );
+      return { handled: true, action: data };
+    }
+
+    if (data === "nav:filters" || data.startsWith("flt:")) {
+      const settings = await storage.getSettings();
+      let sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      let cbNote: string | undefined;
+
+      if (data === "flt:reset") {
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            preferredFormat: "all",
+            preferredTimeSlot: "all",
+            weekendOnly: false,
+            maxPriceBdt: null,
+            updatedAt: nowIso
+          })) ?? sub;
+        cbNote = "Filters reset";
+      } else if (data.startsWith("flt:fmt:")) {
+        const val = data.slice("flt:fmt:".length) as FormatFilter;
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            preferredFormat: val,
+            updatedAt: nowIso
+          })) ?? sub;
+        cbNote = `Format: ${val}`;
+      } else if (data.startsWith("flt:time:")) {
+        const val = data.slice("flt:time:".length) as TimeSlotFilter;
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            preferredTimeSlot: val,
+            updatedAt: nowIso
+          })) ?? sub;
+        cbNote = `Time: ${val}`;
+      } else if (data.startsWith("flt:wknd:")) {
+        const wknd = data.slice("flt:wknd:".length) === "1";
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            weekendOnly: wknd,
+            updatedAt: nowIso
+          })) ?? sub;
+        cbNote = wknd ? "Weekend Only (Fri–Sat)" : "All Days";
+      } else if (data.startsWith("flt:price:")) {
+        const p = Number(data.slice("flt:price:".length));
+        const maxPrice = p > 0 && Number.isFinite(p) ? p : null;
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            maxPriceBdt: maxPrice,
+            updatedAt: nowIso
+          })) ?? sub;
+        cbNote = maxPrice ? `Max BDT ${maxPrice}` : "Any price";
+      }
+
+      const view = formatFiltersMessage(sub);
+      await telegram.answerCallbackQuery(cb.id, cbNote);
+      await safeEditMessage(
+        telegram,
+        chatId,
+        messageId,
+        view.text,
+        view.inlineKeyboard
+      );
+      return { handled: true, action: data };
+    }
+
+    if (data.startsWith("minfo:") || data.startsWith("witog:")) {
+      const isToggle = data.startsWith("witog:");
+      const movieId = data
+        .slice(isToggle ? "witog:".length : "minfo:".length)
+        .trim();
+      const [settings, venues, movies, shows] = await Promise.all([
+        storage.getSettings(),
+        storage.getVenues(),
+        storage.getMovies(),
+        storage.getShows()
+      ]);
+      const movie = movies.find((m) => m.id === movieId);
+      if (!movie) {
+        await telegram.answerCallbackQuery(cb.id, "Movie not found");
+        return { handled: true, action: "minfo:not_found" };
+      }
+      let sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      let cbNote: string | undefined;
+      if (isToggle) {
+        const set = new Set(sub.watchlistMovieIds);
+        if (set.has(movieId)) {
+          set.delete(movieId);
+          cbNote = "Removed from Watchlist";
+        } else {
+          set.add(movieId);
+          cbNote = "Added to Watchlist";
+        }
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            watchlistMovieIds: Array.from(set),
+            updatedAt: nowIso
+          })) ?? sub;
+      }
+
+      const view = formatMovieInfoMessage({
+        movie,
+        shows,
+        venues,
+        subscriber: sub
+      });
+      await telegram.answerCallbackQuery(cb.id, cbNote);
+      await safeEditMessage(
+        telegram,
+        chatId,
+        messageId,
+        view.text,
+        view.inlineKeyboard
+      );
+      return { handled: true, action: data };
+    }
+
+    if (data.startsWith("smap:") || data.startsWith("swatch:")) {
+      const isToggleWatch = data.startsWith("swatch:");
+      const showId = data
+        .slice(isToggleWatch ? "swatch:".length : "smap:".length)
+        .trim();
+      const [settings, venues, movies, shows, watches] = await Promise.all([
+        storage.getSettings(),
+        storage.getVenues(),
+        storage.getMovies(),
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
+      ]);
+      const show = shows.find((s) => s.id === showId);
+      if (!show) {
+        await telegram.answerCallbackQuery(cb.id, "Showtime no longer listed");
+        return { handled: true, action: "smap:not_found" };
+      }
+      const movie = movies.find((m) => m.id === show.movieId);
+      if (!movie) {
+        await telegram.answerCallbackQuery(cb.id, "Movie not found");
+        return { handled: true, action: "smap:movie_not_found" };
+      }
+      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      let isWatching = watches.some((w) => w.showId === showId);
+      let cbNote: string | undefined;
+
+      if (isToggleWatch) {
+        if (isWatching) {
+          await storage.deleteShowWatch(chatId, showId);
+          isWatching = false;
+          cbNote = "Stopped watching show";
+        } else {
+          await storage.upsertShowWatch({
+            chatId,
+            showId,
+            lowSeatThreshold: 20,
+            lastAlertedState: show.availableSeats <= 0 ? "sold_out" : "",
+            createdAt: nowIso
+          });
+          isWatching = true;
+          cbNote = "Watching show for low seats & seat drops!";
+        }
+      }
+
+      const avail =
+        typeof client.fetchShowAvailability === "function"
+          ? await client.fetchShowAvailability(showId).catch(() => null)
+          : null;
+      if (!avail) {
+        await telegram.answerCallbackQuery(
+          cb.id,
+          cbNote ?? "Seat map temporarily unavailable"
+        );
+        return { handled: true, action: "smap:unavailable" };
+      }
+
+      const rec = findBestMiddleSeats(avail, sub.preferredSeatCount);
+      const venue = venues.find((v) => v.id === show.venueId);
+      const view = formatSeatMapPreviewMessage({
+        movie,
+        show,
+        venue,
+        availability: avail,
+        bestOptions: rec.bestOptions,
+        seatCount: sub.preferredSeatCount,
+        isWatching
+      });
+      await telegram.answerCallbackQuery(cb.id, cbNote);
       await safeEditMessage(
         telegram,
         chatId,
@@ -423,6 +689,7 @@ export async function handleTelegramUpdate(
         movie,
         shows,
         venues,
+        subscriber: sub,
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount,
         seatRecsByShowId,
@@ -597,6 +864,12 @@ export async function handleTelegramUpdate(
         preferredBranchIds: existing?.preferredBranchIds ?? [],
         preferredSeatCount:
           existing?.preferredSeatCount ?? settings.preferredSeatCount,
+        watchlistMovieIds: existing?.watchlistMovieIds ?? [],
+        watchlistOnly: existing?.watchlistOnly ?? false,
+        preferredFormat: existing?.preferredFormat ?? "all",
+        preferredTimeSlot: existing?.preferredTimeSlot ?? "all",
+        weekendOnly: existing?.weekendOnly ?? false,
+        maxPriceBdt: existing?.maxPriceBdt ?? null,
         notifyComingSoon: existing?.notifyComingSoon ?? true,
         notifyNewShowtime: existing?.notifyNewShowtime ?? true,
         notifyReopened: existing?.notifyReopened ?? true,
@@ -671,6 +944,7 @@ export async function handleTelegramUpdate(
         shows,
         venues,
         settings,
+        subscriber: sub,
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount
       });
@@ -694,6 +968,7 @@ export async function handleTelegramUpdate(
         movies,
         shows,
         venues,
+        subscriber: sub,
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount,
         selectedDate: null,
@@ -705,6 +980,109 @@ export async function handleTelegramUpdate(
         inlineKeyboard: view.inlineKeyboard
       });
       return { handled: true, action: "/week" };
+    }
+
+    case "/watch":
+    case "/watchlist": {
+      const [settings, venues, movies, shows, watchedShows] = await Promise.all([
+        storage.getSettings(),
+        storage.getVenues(),
+        storage.getMovies(),
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
+      ]);
+      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const view = formatWatchlistMessage({
+        movies,
+        shows,
+        venues,
+        subscriber: sub,
+        watchedShows
+      });
+      await telegram.sendMessage(view.text, {
+        chatId,
+        inlineKeyboard: view.inlineKeyboard
+      });
+      return { handled: true, action: "/watch" };
+    }
+
+    case "/filters":
+    case "/filter": {
+      const settings = await storage.getSettings();
+      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const view = formatFiltersMessage(sub);
+      await telegram.sendMessage(view.text, {
+        chatId,
+        inlineKeyboard: view.inlineKeyboard
+      });
+      return { handled: true, action: "/filters" };
+    }
+
+    case "/search": {
+      const query = args.join(" ").trim().toLowerCase();
+      if (!query) {
+        await telegram.sendMessage(
+          "🔎 Usage: <code>/search &lt;movie name&gt;</code>\nExample: <code>/search dune</code> or <code>/search avengers</code>",
+          { chatId, inlineKeyboard: buildQuickNavRows() }
+        );
+        return { handled: true, action: "/search:empty" };
+      }
+
+      const [settings, venues, movies, shows] = await Promise.all([
+        storage.getSettings(),
+        storage.getVenues(),
+        storage.getMovies(),
+        storage.getShows()
+      ]);
+      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const matches = movies.filter(
+        (m) =>
+          m.titleEn.toLowerCase().includes(query) ||
+          m.slug.toLowerCase().includes(query) ||
+          m.genres.some((g) => g.toLowerCase().includes(query))
+      );
+
+      if (matches.length === 0) {
+        await telegram.sendMessage(
+          `🔎 No movies found matching <code>${escapeHtml(args.join(" "))}</code>.`,
+          { chatId, inlineKeyboard: buildQuickNavRows() }
+        );
+        return { handled: true, action: "/search:none" };
+      }
+
+      if (matches.length === 1) {
+        const view = formatMovieInfoMessage({
+          movie: matches[0]!,
+          shows,
+          venues,
+          subscriber: sub
+        });
+        await telegram.sendMessage(view.text, {
+          chatId,
+          inlineKeyboard: view.inlineKeyboard
+        });
+        return { handled: true, action: "/search:single" };
+      }
+
+      const lines = [
+        `🔎 <b>Search Results for "${escapeHtml(args.join(" "))}" (${matches.length})</b>`,
+        "<i>Tap any movie below for synopsis, trailer &amp; showtimes:</i>",
+        ""
+      ];
+      const btns = matches.slice(0, 10).map((m) => ({
+        text: `🎬 ${m.titleEn.length > 28 ? `${m.titleEn.slice(0, 27)}…` : m.titleEn}`,
+        callback_data: `minfo:${m.id}`
+      }));
+      const kb: TelegramInlineKeyboard = [];
+      for (let i = 0; i < btns.length; i += 2) {
+        kb.push(btns.slice(i, i + 2));
+      }
+      kb.push(...buildQuickNavRows());
+      await telegram.sendMessage(lines.join("\n"), {
+        chatId,
+        inlineKeyboard: kb
+      });
+      return { handled: true, action: "/search:multi" };
     }
 
     case "/comingsoon": {

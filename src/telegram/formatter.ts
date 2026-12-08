@@ -7,12 +7,21 @@ import {
   getDhakaWeekDates,
   isComingSoonMovie
 } from "../core/bookability.js";
+import {
+  describeActiveFilters,
+  hasActiveExtraFilters,
+  matchesSubscriberShowFilters
+} from "../core/filters.js";
+import { renderAsciiSeatMap } from "../core/seats.js";
 import type {
   DetectedEvent,
   MonitorSettings,
   MovieRecord,
+  RawShowAvailability,
   SeatBlockOption,
   ShowRecord,
+  ShowWatchRecord,
+  SubscriberRecord,
   VenueRecord
 } from "../core/types.js";
 
@@ -55,6 +64,7 @@ export function formatEventMessage(
 ): FormattedTelegramEvent {
   const { movie, shows, venuesById } = event;
   const lines: string[] = [
+    ...(event.isWatchlistHit ? ["⭐ <b>WATCHLIST ALERT!</b>"] : []),
     eventHeader(event.eventType),
     `<b>${escapeHtml(movie.titleEn)}</b>`
   ];
@@ -178,7 +188,15 @@ export function formatEventMessage(
 }
 
 export function buildQuickNavRows(
-  activeTab?: "movies" | "week" | "comingsoon" | "branches" | "seats" | "status"
+  activeTab?:
+    | "movies"
+    | "week"
+    | "watch"
+    | "filters"
+    | "comingsoon"
+    | "branches"
+    | "seats"
+    | "status"
 ): TelegramInlineKeyboard {
   return [
     [
@@ -191,17 +209,25 @@ export function buildQuickNavRows(
         callback_data: "nav:week"
       },
       {
+        text: `${activeTab === "watch" ? "• " : ""}⭐ Watch`,
+        callback_data: "nav:watch"
+      },
+      {
+        text: `${activeTab === "filters" ? "• " : ""}🎛 Filters`,
+        callback_data: "nav:filters"
+      }
+    ],
+    [
+      {
         text: `${activeTab === "branches" ? "• " : ""}📍 Branches`,
         callback_data: "nav:branches"
       },
       {
         text: `${activeTab === "seats" ? "• " : ""}🎯 Seats`,
         callback_data: "nav:seats"
-      }
-    ],
-    [
+      },
       {
-        text: `${activeTab === "comingsoon" ? "• " : ""}📣 Coming Soon`,
+        text: `${activeTab === "comingsoon" ? "• " : ""}📣 Soon`,
         callback_data: "nav:comingsoon"
       },
       {
@@ -279,37 +305,56 @@ export function formatNowShowingMessage(input: {
   shows: ShowRecord[];
   venues: VenueRecord[];
   settings: MonitorSettings;
+  subscriber?: SubscriberRecord;
   preferredBranchIds?: string[];
   preferredSeatCount?: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
-  const { movies, shows, venues, settings } = input;
-  const branchIds = input.preferredBranchIds ?? settings.preferredBranchIds;
-  const seatCount = input.preferredSeatCount ?? settings.preferredSeatCount;
+  const { movies, shows, venues, settings, subscriber } = input;
+  const branchIds =
+    subscriber?.preferredBranchIds ??
+    input.preferredBranchIds ??
+    settings.preferredBranchIds;
+  const seatCount =
+    subscriber?.preferredSeatCount ??
+    input.preferredSeatCount ??
+    settings.preferredSeatCount;
+  const filterSub: Pick<
+    SubscriberRecord,
+    | "preferredBranchIds"
+    | "preferredFormat"
+    | "preferredTimeSlot"
+    | "weekendOnly"
+    | "maxPriceBdt"
+  > = subscriber ?? {
+    preferredBranchIds: branchIds,
+    preferredFormat: "all",
+    preferredTimeSlot: "all",
+    weekendOnly: false,
+    maxPriceBdt: null
+  };
+
   const movieMap = new Map(movies.map((m) => [m.id, m]));
   const venueMap = new Map(venues.map((v) => [v.id, v]));
-  const branchFilter = branchIds.length > 0 ? new Set(branchIds) : null;
 
   const byMovie = new Map<string, ShowRecord[]>();
   for (const s of shows) {
     if (!s.isBookable) continue;
-    if (branchFilter && !branchFilter.has(s.venueId)) continue;
+    if (!matchesSubscriberShowFilters(s, filterSub)) continue;
     const list = byMovie.get(s.movieId) ?? [];
     list.push(s);
     byMovie.set(s.movieId, list);
   }
 
-  const branchLabel =
-    branchIds.length === 0
-      ? "All branches"
-      : branchIds
-          .map((id) => venueMap.get(id)?.shortCode ?? id)
-          .join(", ");
+  const filterSummary = describeActiveFilters(filterSub, venues);
 
   if (byMovie.size === 0) {
     return {
-      text: `🎬 <b>Currently Bookable Movies</b>\n📍 Filter: <b>${escapeHtml(branchLabel)}</b>\n\nNo bookable showtimes found for your selected branches right now.`,
+      text: `🎬 <b>Currently Bookable Movies</b>\n🎛 Active Filters: <b>${escapeHtml(filterSummary)}</b>\n\nNo bookable showtimes match your current branch/format/time/budget filters.`,
       inlineKeyboard: [
-        [{ text: "📍 Change Branches", callback_data: "nav:branches" }],
+        [
+          { text: "📍 Branches", callback_data: "nav:branches" },
+          { text: "🎛 Filters", callback_data: "nav:filters" }
+        ],
         ...buildQuickNavRows("movies")
       ]
     };
@@ -317,7 +362,7 @@ export function formatNowShowingMessage(input: {
 
   const lines = [
     `🎬 <b>Currently Bookable Movies (${byMovie.size})</b>`,
-    `📍 Filter: <b>${escapeHtml(branchLabel)}</b> · 🎯 <b>${seatCount}</b> seats`,
+    `🎛 <b>${escapeHtml(filterSummary)}</b> · 🎯 <b>${seatCount}</b> seats`,
     "<i>Tap any movie below to see its showtimes &amp; direct seat-map links:</i>",
     ""
   ];
@@ -356,6 +401,7 @@ export function formatMovieShowtimesMessage(input: {
   movie: MovieRecord;
   shows: ShowRecord[];
   venues: VenueRecord[];
+  subscriber?: SubscriberRecord;
   preferredBranchIds: string[];
   preferredSeatCount: number;
   seatRecsByShowId: Map<string, SeatBlockOption[]>;
@@ -365,21 +411,34 @@ export function formatMovieShowtimesMessage(input: {
     movie,
     shows,
     venues,
+    subscriber,
     preferredBranchIds,
     preferredSeatCount,
     seatRecsByShowId,
     selectedDate = null
   } = input;
   const venueMap = new Map(venues.map((v) => [v.id, v]));
-  const branchFilter =
-    preferredBranchIds.length > 0 ? new Set(preferredBranchIds) : null;
+  const filterSub: Pick<
+    SubscriberRecord,
+    | "preferredBranchIds"
+    | "preferredFormat"
+    | "preferredTimeSlot"
+    | "weekendOnly"
+    | "maxPriceBdt"
+  > = subscriber ?? {
+    preferredBranchIds,
+    preferredFormat: "all",
+    preferredTimeSlot: "all",
+    weekendOnly: false,
+    maxPriceBdt: null
+  };
 
   const allMovieShows = shows
     .filter(
       (s) =>
         s.movieId === movie.id &&
         s.isBookable &&
-        (!branchFilter || branchFilter.has(s.venueId))
+        matchesSubscriberShowFilters(s, filterSub)
     )
     .sort((a, b) => {
       if (a.showDate !== b.showDate) return a.showDate.localeCompare(b.showDate);
@@ -395,21 +454,24 @@ export function formatMovieShowtimesMessage(input: {
     ? allMovieShows.filter((s) => s.showDate === selectedDate)
     : allMovieShows;
 
-  const branchLabel =
-    preferredBranchIds.length === 0
-      ? "All branches"
-      : preferredBranchIds
-          .map((id) => venueMap.get(id)?.shortCode ?? id)
-          .join(", ");
+  const filterSummary = describeActiveFilters(filterSub, venues);
+  const inWatchlist = subscriber?.watchlistMovieIds.includes(movie.id) ?? false;
 
   if (filtered.length === 0) {
     return {
-      text: `🎬 <b>${escapeHtml(movie.titleEn)}</b>\n📍 Filter: <b>${escapeHtml(branchLabel)}</b>${selectedDate ? ` · 📅 <b>${escapeHtml(selectedDate)}</b>` : ""}\n\nNo bookable showtimes in your selected branches right now.`,
+      text: `🎬 <b>${escapeHtml(movie.titleEn)}</b>\n🎛 <b>${escapeHtml(filterSummary)}</b>${selectedDate ? ` · 📅 <b>${escapeHtml(selectedDate)}</b>` : ""}\n\nNo bookable showtimes match your current filters right now.`,
       inlineKeyboard: [
         [
-          { text: "« Back to Movies", callback_data: "nav:movies" },
-          { text: "📅 Week", callback_data: "nav:week" },
+          { text: "« Movies", callback_data: "nav:movies" },
+          { text: "🎛 Filters", callback_data: "nav:filters" },
           { text: "📍 Branches", callback_data: "nav:branches" }
+        ],
+        [
+          { text: "ℹ️ Movie Info", callback_data: `minfo:${movie.id}` },
+          {
+            text: inWatchlist ? "✅ Watchlisted" : "⭐ Watchlist",
+            callback_data: `witog:${movie.id}`
+          }
         ],
         [{ text: "🎬 Full Movie Page", url: buildMovieUrl(movie.slug) }]
       ]
@@ -418,7 +480,7 @@ export function formatMovieShowtimesMessage(input: {
 
   const lines = [
     `🎬 <b>${escapeHtml(movie.titleEn)}</b>`,
-    `📍 Branch Filter: <b>${escapeHtml(branchLabel)}</b>${selectedDate ? ` · 📅 <b>${escapeHtml(selectedDate)}</b>` : ""} · 🎯 Best <b>${preferredSeatCount}</b> middle seats`,
+    `🎛 <b>${escapeHtml(filterSummary)}</b>${selectedDate ? ` · 📅 <b>${escapeHtml(selectedDate)}</b>` : ""} · 🎯 Best <b>${preferredSeatCount}</b> seats`,
     ""
   ];
 
@@ -459,7 +521,7 @@ export function formatMovieShowtimesMessage(input: {
     lines.push(`\n<i>+ ${filtered.length - 14} more showtime(s) on Star Cineplex</i>`);
   }
 
-  lines.push("", "<i>Tap any showtime button below to jump straight to its seat map:</i>");
+  lines.push("", "<i>Tap 🎟 to open the seat map, or 🗺 to preview seats in Telegram:</i>");
 
   const inlineKeyboard: TelegramInlineKeyboard = [];
   for (const s of filtered.slice(0, 10)) {
@@ -469,7 +531,8 @@ export function formatMovieShowtimesMessage(input: {
       recs && recs.length > 0 ? ` · 🎯 ${recs[0]!.labels.join(",")}` : "";
     const btnText = `🎟 ${code} ${s.showDate.slice(5)} ${formatTime12h(s.showTime)}${seatHint}`;
     inlineKeyboard.push([
-      { text: btnText, url: buildShowBookingUrl(s.id) }
+      { text: btnText, url: buildShowBookingUrl(s.id) },
+      { text: "🗺 Map", callback_data: `smap:${s.id}` }
     ]);
   }
 
@@ -488,9 +551,16 @@ export function formatMovieShowtimesMessage(input: {
   }
 
   inlineKeyboard.push([
+    { text: "ℹ️ Info & Trailer", callback_data: `minfo:${movie.id}` },
+    {
+      text: inWatchlist ? "✅ Watchlisted" : "⭐ Add to Watchlist",
+      callback_data: `witog:${movie.id}`
+    }
+  ]);
+  inlineKeyboard.push([
     { text: "« Movies", callback_data: "nav:movies" },
     { text: "📅 Week", callback_data: "nav:week" },
-    { text: "📍 Branches", callback_data: "nav:branches" },
+    { text: "🎛 Filters", callback_data: "nav:filters" },
     { text: `🎯 Seats (${preferredSeatCount})`, callback_data: "nav:seats" }
   ]);
   inlineKeyboard.push([
@@ -504,6 +574,7 @@ export function formatWeekScheduleMessage(input: {
   movies: MovieRecord[];
   shows: ShowRecord[];
   venues: VenueRecord[];
+  subscriber?: SubscriberRecord;
   preferredBranchIds: string[];
   preferredSeatCount: number;
   selectedDate: string | null;
@@ -514,6 +585,7 @@ export function formatWeekScheduleMessage(input: {
     movies,
     shows,
     venues,
+    subscriber,
     preferredBranchIds,
     preferredSeatCount,
     selectedDate,
@@ -523,8 +595,20 @@ export function formatWeekScheduleMessage(input: {
 
   const movieMap = new Map(movies.map((m) => [m.id, m]));
   const venueMap = new Map(venues.map((v) => [v.id, v]));
-  const branchFilter =
-    preferredBranchIds.length > 0 ? new Set(preferredBranchIds) : null;
+  const filterSub: Pick<
+    SubscriberRecord,
+    | "preferredBranchIds"
+    | "preferredFormat"
+    | "preferredTimeSlot"
+    | "weekendOnly"
+    | "maxPriceBdt"
+  > = subscriber ?? {
+    preferredBranchIds,
+    preferredFormat: "all",
+    preferredTimeSlot: "all",
+    weekendOnly: false,
+    maxPriceBdt: null
+  };
 
   const weekDates = getDhakaWeekDates(nowUtcMs, 7);
   const weekDateSet = new Set(weekDates.map((d) => d.date));
@@ -532,7 +616,7 @@ export function formatWeekScheduleMessage(input: {
   const bookableByDate = new Map<string, ShowRecord[]>();
   for (const s of shows) {
     if (!s.isBookable) continue;
-    if (branchFilter && !branchFilter.has(s.venueId)) continue;
+    if (!matchesSubscriberShowFilters(s, filterSub)) continue;
     const list = bookableByDate.get(s.showDate) ?? [];
     list.push(s);
     bookableByDate.set(s.showDate, list);
@@ -545,12 +629,7 @@ export function formatWeekScheduleMessage(input: {
     .map((d) => ({ date: d, dayShort: d.slice(5), label: d.slice(5) }));
   const allDays = [...weekDates, ...extraDates];
 
-  const branchLabel =
-    preferredBranchIds.length === 0
-      ? "All branches"
-      : preferredBranchIds
-          .map((id) => venueMap.get(id)?.shortCode ?? id)
-          .join(", ");
+  const branchLabel = describeActiveFilters(filterSub, venues);
 
   const dayTabs: TelegramInlineButton[] = weekDates.map((d) => {
     const count = bookableByDate.get(d.date)?.length ?? 0;
@@ -698,17 +777,361 @@ export function formatComingSoonMessage(movies: MovieRecord[]): {
     };
   }
 
-  const lines = [`📣 <b>Coming Soon (${comingSoon.length})</b>`, ""];
+  const lines = [`📣 <b>Coming Soon (${comingSoon.length})</b>`, "<i>Tap any title for synopsis, trailer &amp; watchlist:</i>", ""];
+  const movieBtns: TelegramInlineButton[] = [];
   for (const m of comingSoon) {
     const rel = m.localReleaseDate ?? m.releaseDate ?? "TBA";
     lines.push(
       `• <a href="${buildMovieUrl(m.slug)}"><b>${escapeHtml(m.titleEn)}</b></a> — ${escapeHtml(rel)}`
     );
+    if (movieBtns.length < 8) {
+      movieBtns.push({
+        text: `📣 ${truncateLabel(m.titleEn, 24)}`,
+        callback_data: `minfo:${m.id}`
+      });
+    }
   }
+  const inlineKeyboard: TelegramInlineKeyboard = [];
+  for (let i = 0; i < movieBtns.length; i += 2) {
+    inlineKeyboard.push(movieBtns.slice(i, i + 2));
+  }
+  inlineKeyboard.push(...buildQuickNavRows("comingsoon"));
   return {
     text: lines.join("\n"),
-    inlineKeyboard: buildQuickNavRows("comingsoon")
+    inlineKeyboard
   };
+}
+
+export function formatWatchlistMessage(input: {
+  movies: MovieRecord[];
+  shows: ShowRecord[];
+  venues: VenueRecord[];
+  subscriber: SubscriberRecord;
+  watchedShows: ShowWatchRecord[];
+}): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
+  const { movies, shows, venues, subscriber, watchedShows } = input;
+  const watchedSet = new Set(subscriber.watchlistMovieIds);
+  const showMap = new Map(shows.map((s) => [s.id, s]));
+  const movieMap = new Map(movies.map((m) => [m.id, m]));
+  const venueMap = new Map(venues.map((v) => [v.id, v]));
+
+  // Candidate movies: already watched + coming soon + currently bookable
+  const bookableIds = new Set(
+    shows.filter((s) => s.isBookable).map((s) => s.movieId)
+  );
+  const candidates = movies
+    .filter(
+      (m) =>
+        watchedSet.has(m.id) ||
+        isComingSoonMovie(m) ||
+        bookableIds.has(m.id)
+    )
+    .sort((a, b) => {
+      const aW = watchedSet.has(a.id) ? 0 : 1;
+      const bW = watchedSet.has(b.id) ? 0 : 1;
+      if (aW !== bW) return aW - bW;
+      return a.titleEn.localeCompare(b.titleEn);
+    });
+
+  const lines = [
+    "⭐ <b>Movie Watchlist &amp; Show Alerts</b>",
+    `• <b>Watched Movies:</b> ${watchedSet.size}`,
+    `• <b>Watchlist-Only Mode:</b> ${subscriber.watchlistOnly ? "🔒 ON (only watched movies alert)" : "🔔 OFF (all matching releases alert)"}`,
+    ""
+  ];
+
+  if (watchedSet.size === 0) {
+    lines.push("<i>No movies watched yet. Tap any movie below to star it:</i>");
+  } else {
+    for (const id of watchedSet) {
+      const m = movieMap.get(id);
+      if (m) {
+        const rel = m.localReleaseDate ?? m.releaseDate ?? "";
+        lines.push(
+          `⭐ <b>${escapeHtml(m.titleEn)}</b>${bookableIds.has(id) ? " (Bookable now)" : rel ? ` (${escapeHtml(rel)})` : ""}`
+        );
+      }
+    }
+  }
+
+  if (watchedShows.length > 0) {
+    lines.push("", `👀 <b>Watched Showtimes (${watchedShows.length})</b> (low-seat &amp; seat-drop alerts):`);
+    for (const w of watchedShows.slice(0, 6)) {
+      const s = showMap.get(w.showId);
+      if (!s) continue;
+      const mTitle = movieMap.get(s.movieId)?.titleEn ?? "Show";
+      const vCode = venueMap.get(s.venueId)?.shortCode ?? "";
+      lines.push(
+        `  • ${escapeHtml(mTitle)} · ${escapeHtml(vCode)} ${escapeHtml(s.showDate.slice(5))} ${escapeHtml(formatTime12h(s.showTime))} (${s.availableSeats} left)`
+      );
+    }
+  }
+
+  const inlineKeyboard: TelegramInlineKeyboard = [
+    [
+      {
+        text: subscriber.watchlistOnly
+          ? "🔒 Watchlist-Only: ON (tap to turn OFF)"
+          : "🔔 Watchlist-Only: OFF (tap to turn ON)",
+        callback_data: "wonly:toggle"
+      }
+    ]
+  ];
+
+  const movieBtns: TelegramInlineButton[] = candidates.slice(0, 12).map((m) => ({
+    text: `${watchedSet.has(m.id) ? "⭐" : "☆"} ${truncateLabel(m.titleEn, 22)}`,
+    callback_data: `wtog:${m.id}`
+  }));
+  for (let i = 0; i < movieBtns.length; i += 2) {
+    inlineKeyboard.push(movieBtns.slice(i, i + 2));
+  }
+
+  for (const w of watchedShows.slice(0, 3)) {
+    const s = showMap.get(w.showId);
+    if (!s) continue;
+    const vCode = venueMap.get(s.venueId)?.shortCode ?? "";
+    inlineKeyboard.push([
+      {
+        text: `❌ Stop watching ${vCode} ${s.showDate.slice(5)} ${formatTime12h(s.showTime)}`,
+        callback_data: `swatch:${s.id}`
+      }
+    ]);
+  }
+
+  inlineKeyboard.push(...buildQuickNavRows("watch"));
+  return { text: lines.join("\n"), inlineKeyboard };
+}
+
+export function formatFiltersMessage(subscriber: SubscriberRecord): {
+  text: string;
+  inlineKeyboard: TelegramInlineKeyboard;
+} {
+  const active = hasActiveExtraFilters(subscriber);
+  const lines = [
+    "🎛 <b>Showtime &amp; Alert Filters</b>",
+    "",
+    `• <b>Format:</b> ${subscriber.preferredFormat === "all" ? "All (2D & 3D)" : subscriber.preferredFormat}`,
+    `• <b>Time Window:</b> ${subscriber.preferredTimeSlot === "all" ? "All Day" : subscriber.preferredTimeSlot}`,
+    `• <b>Days:</b> ${subscriber.weekendOnly ? "Weekend Only (Fri–Sat)" : "All Days"}`,
+    `• <b>Max Price:</b> ${subscriber.maxPriceBdt !== null ? `≤ BDT ${subscriber.maxPriceBdt}` : "Any"}`,
+    "",
+    active
+      ? "<i>These filters apply to /movies, /week, and release alerts for this chat.</i>"
+      : "<i>All formats, times, and prices are currently shown.</i>"
+  ];
+
+  const fmtRow: TelegramInlineButton[] = (["all", "2D", "3D"] as const).map(
+    (f) => ({
+      text: `${subscriber.preferredFormat === f ? "✅ " : ""}${f === "all" ? "All Formats" : f}`,
+      callback_data: `flt:fmt:${f}`
+    })
+  );
+
+  const timeRow1: TelegramInlineButton[] = (
+    [
+      ["all", "All Times"],
+      ["morning", "<12PM"],
+      ["afternoon", "12–5PM"]
+    ] as const
+  ).map(([k, lbl]) => ({
+    text: `${subscriber.preferredTimeSlot === k ? "✅ " : ""}${lbl}`,
+    callback_data: `flt:time:${k}`
+  }));
+
+  const timeRow2: TelegramInlineButton[] = (
+    [
+      ["evening", "5–9PM"],
+      ["night", "9PM+"]
+    ] as const
+  ).map(([k, lbl]) => ({
+    text: `${subscriber.preferredTimeSlot === k ? "✅ " : ""}${lbl}`,
+    callback_data: `flt:time:${k}`
+  }));
+
+  const dayRow: TelegramInlineButton[] = [
+    {
+      text: `${!subscriber.weekendOnly ? "✅ " : ""}All Days`,
+      callback_data: "flt:wknd:0"
+    },
+    {
+      text: `${subscriber.weekendOnly ? "✅ " : ""}Fri–Sat Only`,
+      callback_data: "flt:wknd:1"
+    }
+  ];
+
+  const priceRow: TelegramInlineButton[] = (
+    [
+      [0, "Any ৳"],
+      [500, "≤৳500"],
+      [700, "≤৳700"],
+      [1000, "≤৳1000"]
+    ] as const
+  ).map(([p, lbl]) => {
+    const isSel =
+      p === 0 ? subscriber.maxPriceBdt === null : subscriber.maxPriceBdt === p;
+    return {
+      text: `${isSel ? "✅ " : ""}${lbl}`,
+      callback_data: `flt:price:${p}`
+    };
+  });
+
+  const inlineKeyboard: TelegramInlineKeyboard = [
+    fmtRow,
+    timeRow1,
+    timeRow2,
+    dayRow,
+    priceRow,
+    [{ text: "♻️ Reset All Filters", callback_data: "flt:reset" }],
+    ...buildQuickNavRows("filters")
+  ];
+
+  return { text: lines.join("\n"), inlineKeyboard };
+}
+
+export function formatSeatMapPreviewMessage(input: {
+  movie: MovieRecord;
+  show: ShowRecord;
+  venue: VenueRecord | undefined;
+  availability: RawShowAvailability;
+  bestOptions: SeatBlockOption[];
+  seatCount: number;
+  isWatching: boolean;
+}): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
+  const { movie, show, venue, availability, bestOptions, seatCount, isWatching } =
+    input;
+  const ascii = renderAsciiSeatMap(availability, bestOptions);
+  const total = availability.totalSeats ?? show.totalSeats;
+  const avail = availability.availableSeats ?? show.availableSeats;
+  const venueLabel = venue ? `${venue.nameEn} (${venue.shortCode})` : show.venueId;
+
+  const primary = bestOptions[0];
+  const alt = bestOptions[1];
+  const recText = primary
+    ? `🎯 <b>Best ${seatCount} Middle Seats:</b> <b>${escapeHtml(primary.labels.join(", "))}</b> (${escapeHtml(primary.category)})${alt ? ` · alt: <b>${escapeHtml(alt.labels.join(", "))}</b>` : ""}`
+    : `⚠️ No ${seatCount} contiguous middle seats left.`;
+
+  const text = [
+    `🗺 <b>Live Seat Map · ${escapeHtml(movie.titleEn)}</b>`,
+    `📍 ${escapeHtml(venueLabel)}`,
+    `📅 ${escapeHtml(show.showDate)} · <b>${escapeHtml(formatTime12h(show.showTime))}</b> (${escapeHtml(show.format)}) · ${avail}/${total} seats free`,
+    "",
+    `<pre>${escapeHtml(ascii)}</pre>`,
+    "<i>★ = best middle · · = open · × = taken</i>",
+    recText
+  ].join("\n");
+
+  const inlineKeyboard: TelegramInlineKeyboard = [
+    [
+      {
+        text: `🎟 Book Now (${primary ? primary.labels.join(",") : "Open Seat Map"})`,
+        url: buildShowBookingUrl(show.id)
+      }
+    ],
+    [
+      {
+        text: isWatching ? "✅ Watching Show (tap to stop)" : "👀 Watch Show (Low Seats / Drops)",
+        callback_data: `swatch:${show.id}`
+      },
+      { text: "🔄 Refresh", callback_data: `smap:${show.id}` }
+    ],
+    [
+      { text: "« Back to Showtimes", callback_data: `movie:${movie.id}` },
+      { text: "🎬 Movies", callback_data: "nav:movies" }
+    ]
+  ];
+
+  return { text, inlineKeyboard };
+}
+
+export function formatMovieInfoMessage(input: {
+  movie: MovieRecord;
+  shows: ShowRecord[];
+  venues: VenueRecord[];
+  subscriber: SubscriberRecord;
+}): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
+  const { movie, shows, venues, subscriber } = input;
+  const venueMap = new Map(venues.map((v) => [v.id, v]));
+  const bookableShows = shows.filter((s) => s.movieId === movie.id && s.isBookable);
+  const inWatchlist = subscriber.watchlistMovieIds.includes(movie.id);
+
+  const metaParts: string[] = [];
+  if (movie.duration > 0) metaParts.push(`${movie.duration} min`);
+  if (movie.certificate) metaParts.push(movie.certificate);
+  if (movie.language) metaParts.push(movie.language.toUpperCase());
+  if (movie.genres.length > 0) metaParts.push(movie.genres.join(", "));
+
+  const relDate = movie.localReleaseDate ?? movie.releaseDate;
+  const lines = [
+    `🎬 <b>${escapeHtml(movie.titleEn)}</b>`,
+    metaParts.length > 0 ? `ℹ️ ${escapeHtml(metaParts.join(" · "))}` : "",
+    relDate ? `📅 Release: <b>${escapeHtml(relDate)}</b>` : ""
+  ].filter(Boolean);
+
+  if (movie.synopsisEn) {
+    const cleanSyn =
+      movie.synopsisEn.length > 420
+        ? `${movie.synopsisEn.slice(0, 417)}...`
+        : movie.synopsisEn;
+    lines.push("", escapeHtml(cleanSyn));
+  }
+
+  if (bookableShows.length > 0) {
+    const byBranch = new Map<string, ShowRecord[]>();
+    for (const s of bookableShows) {
+      const list = byBranch.get(s.venueId) ?? [];
+      list.push(s);
+      byBranch.set(s.venueId, list);
+    }
+    lines.push("", `🎟 <b>Bookable Now (${bookableShows.length} shows):</b>`);
+    for (const [vid, vShows] of byBranch.entries()) {
+      const code = venueMap.get(vid)?.shortCode ?? vid;
+      const mins = vShows
+        .map((s) => s.minPriceBdt)
+        .filter((p): p is number => p !== null);
+      const maxs = vShows
+        .map((s) => s.maxPriceBdt)
+        .filter((p): p is number => p !== null);
+      const pStr =
+        mins.length > 0
+          ? formatPriceBdt(
+              Math.min(...mins),
+              maxs.length > 0 ? Math.max(...maxs) : null
+            )
+          : null;
+      lines.push(
+        `  • <b>${escapeHtml(code)}</b>: ${vShows.length} shows${pStr ? ` (${escapeHtml(pStr)})` : ""}`
+      );
+    }
+  } else {
+    lines.push("", "<i>Status: Coming Soon (not yet bookable online)</i>");
+  }
+
+  const inlineKeyboard: TelegramInlineKeyboard = [];
+  const actionRow: TelegramInlineButton[] = [];
+  if (bookableShows.length > 0) {
+    actionRow.push({
+      text: `🎟 Showtimes (${bookableShows.length})`,
+      callback_data: `movie:${movie.id}`
+    });
+  }
+  actionRow.push({
+    text: inWatchlist ? "✅ In Watchlist" : "⭐ Add to Watchlist",
+    callback_data: `witog:${movie.id}`
+  });
+  inlineKeyboard.push(actionRow);
+
+  const linkRow: TelegramInlineButton[] = [];
+  if (movie.trailerUrl) {
+    linkRow.push({ text: "▶️ Watch Trailer", url: movie.trailerUrl });
+  }
+  linkRow.push({
+    text: "🎬 Star Cineplex Page",
+    url: buildMovieUrl(movie.slug)
+  });
+  inlineKeyboard.push(linkRow);
+  inlineKeyboard.push(...buildQuickNavRows());
+
+  return { text: lines.join("\n"), inlineKeyboard };
 }
 
 export function formatSeatsPickerMessage(currentCount: number): {
@@ -785,6 +1208,9 @@ export function formatHelpMessage(isOwner = true): string {
     "/status — Monitor health &amp; this chat's active filters",
     "/movies — Currently bookable movies &amp; show counts",
     "/week — Browse the whole 7-day weekly schedule by day",
+    "/watch — Manage your Movie Watchlist &amp; Watchlist-Only mode",
+    "/filters — Set 2D/3D, time-of-day, weekend &amp; max price filters",
+    "/search &lt;name&gt; — Movie info, synopsis, trailer &amp; prices",
     "/comingsoon — Upcoming movies being watched",
     "/branches — Toggle preferred cinema branches for this chat",
     "/seats &lt;1-6&gt; — Set preferred side-by-side middle seat count",

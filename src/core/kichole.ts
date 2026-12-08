@@ -128,23 +128,30 @@ export class KicholeClient {
     const raw = await this.getJson<RawMovie[]>(
       `/catalog/api/movies?orgId=${encodeURIComponent(this.orgId)}`
     );
-    return raw.map((m) => ({
-      id: m.id,
-      slug: m.slug,
-      titleEn: readLocalized(m.title, "en") || m.slug,
-      titleBn: readLocalized(m.title, "bn") || readLocalized(m.title, "en") || m.slug,
-      posterUrl: m.posterUrl ?? null,
-      releaseDate: m.releaseDate ?? null,
-      localReleaseDate: m.localReleaseDate ?? null,
-      bdReleaseMode: m.bdReleaseMode ?? null,
-      releaseClassification: m.releaseClassification ?? "Unset",
-      language: m.language ?? "",
-      genres: Array.isArray(m.genres) ? m.genres : [],
-      duration: typeof m.duration === "number" ? m.duration : 0,
-      firstSeenAt: nowIso,
-      lastSeenAt: nowIso,
-      wasEverBookable: false
-    }));
+    return raw.map((m) => {
+      const trailer = (m.trailerUrl ?? "").trim();
+      return {
+        id: m.id,
+        slug: m.slug,
+        titleEn: readLocalized(m.title, "en") || m.slug,
+        titleBn:
+          readLocalized(m.title, "bn") || readLocalized(m.title, "en") || m.slug,
+        synopsisEn: readLocalized(m.synopsis, "en"),
+        posterUrl: m.posterUrl ?? null,
+        trailerUrl: trailer.length > 0 ? trailer : null,
+        releaseDate: m.releaseDate ?? null,
+        localReleaseDate: m.localReleaseDate ?? null,
+        bdReleaseMode: m.bdReleaseMode ?? null,
+        releaseClassification: m.releaseClassification ?? "Unset",
+        language: m.language ?? "",
+        certificate: (m.certificate ?? "").trim(),
+        genres: Array.isArray(m.genres) ? m.genres : [],
+        duration: typeof m.duration === "number" ? m.duration : 0,
+        firstSeenAt: nowIso,
+        lastSeenAt: nowIso,
+        wasEverBookable: false
+      };
+    });
   }
 
   async fetchShows(nowUtcMs = Date.now()): Promise<ShowRecord[]> {

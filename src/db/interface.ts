@@ -4,6 +4,7 @@ import type {
   MovieRecord,
   NotificationRecord,
   ShowRecord,
+  ShowWatchRecord,
   SubscriberRecord,
   VenueRecord
 } from "../core/types.js";
@@ -38,4 +39,10 @@ export interface StorageAdapter {
     chatId: string,
     patch: Partial<SubscriberRecord>
   ): Promise<SubscriberRecord | null>;
+
+  getShowWatches(): Promise<ShowWatchRecord[]>;
+  getShowWatchesByChat(chatId: string): Promise<ShowWatchRecord[]>;
+  upsertShowWatch(watch: ShowWatchRecord): Promise<void>;
+  deleteShowWatch(chatId: string, showId: string): Promise<void>;
+  deleteShowWatchesByShowIds(showIds: string[]): Promise<void>;
 }
