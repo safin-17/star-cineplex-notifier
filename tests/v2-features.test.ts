@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { isShowCurrentlyBookable } from "../src/core/bookability.js";
+import { detectChanges } from "../src/core/diff.js";
 import {
   getTimeSlot,
   isBangladeshWeekend,
@@ -274,7 +276,7 @@ describe("v2 feature pack", () => {
     expect(subAfterFlt?.weekendOnly).toBe(true);
     expect(subAfterFlt?.maxPriceBdt).toBe(700);
 
-    // 4. movie:<id> shows 👀 (swatch:) button beside showtime, and tapping swatch:<showId> creates show watch & flips to ✅👀
+    // 4. movie:<id> defaults to single day, renders 1 full-width 🎟 button per row + swpick:<date>:<movieId>, and nav:settings works
     sentPayloads.length = 0;
     await handleTelegramUpdate({
       update: {
@@ -292,10 +294,33 @@ describe("v2 feature pack", () => {
       nowUtcMs: NOW_UTC
     });
     const movEdit = sentPayloads.find((p) => p.url.endsWith("/editMessageText"));
-    const movCbs = (movEdit?.body.reply_markup as {
-      inline_keyboard: Array<Array<{ callback_data?: string }>>;
-    }).inline_keyboard.flat().map((b) => b.callback_data);
-    expect(movCbs).toContain(`swatch:${show.id}`);
+    const movRows = (movEdit?.body.reply_markup as {
+      inline_keyboard: Array<Array<{ text: string; url?: string; callback_data?: string }>>;
+    }).inline_keyboard;
+    const urlRows = movRows.filter((row) => row.some((b) => Boolean(b.url)));
+    expect(urlRows.length).toBeGreaterThan(0);
+    // Every booking button is full-width (1 button per row)
+    expect(urlRows.every((row) => row.length === 1)).toBe(true);
+    const movCbs = movRows.flat().map((b) => b.callback_data).filter((x): x is string => Boolean(x));
+    expect(movCbs).toContain(`swpick:2026-12-05:${narniaMovie.id}`);
+    expect(movCbs.every((c) => c.length <= 64)).toBe(true);
+
+    // 5. swpick -> swatch creates show watch & flips to ✅ Watching
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-swpick",
+          from: { id: 1001 },
+          data: `swpick:2026-12-05:${narniaMovie.id}`,
+          message: { message_id: 1, chat: { id: 1001, type: "private" } }
+        }
+      },
+      storage,
+      telegram,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
 
     sentPayloads.length = 0;
     await handleTelegramUpdate({
@@ -320,7 +345,76 @@ describe("v2 feature pack", () => {
     const swatchTexts = (swatchEdit?.body.reply_markup as {
       inline_keyboard: Array<Array<{ text: string }>>;
     }).inline_keyboard.flat().map((b) => b.text);
-    expect(swatchTexts).toContain("✅👀");
+    expect(swatchTexts.some((t) => t.startsWith("✅ Watching"))).toBe(true);
+
+    // 6. nav:settings renders Settings hub with 1-row quick nav
+    sentPayloads.length = 0;
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-set",
+          from: { id: 1001 },
+          data: "nav:settings",
+          message: { message_id: 1, chat: { id: 1001, type: "private" } }
+        }
+      },
+      storage,
+      telegram,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    const setEdit = sentPayloads.find((p) => p.url.endsWith("/editMessageText"));
+    expect(String(setEdit?.body.text)).toContain("Settings &amp; Tools");
+    const lastRow = (setEdit?.body.reply_markup as {
+      inline_keyboard: Array<Array<{ callback_data?: string }>>;
+    }).inline_keyboard.at(-1);
+    expect(lastRow?.map((b) => b.callback_data)).toEqual([
+      "nav:movies",
+      "nav:week",
+      "nav:watch",
+      "nav:settings"
+    ]);
+  });
+
+  it("excludes past/cutoff-closed shows via isShowCurrentlyBookable and prunes vanished/past shows", () => {
+    // 2026-12-08 15:05 BST = 09:05 UTC
+    const afternoonUtc = Date.UTC(2026, 11, 8, 9, 5, 0);
+    const morningShow = makeShow({ id: "s-morn", showDate: "2026-12-08", showTime: "11:40", isBookable: true });
+    const cutoffShow = makeShow({ id: "s-cut", showDate: "2026-12-08", showTime: "15:15", isBookable: true });
+    const eveningShow = makeShow({ id: "s-eve", showDate: "2026-12-08", showTime: "18:45", isBookable: true });
+
+    expect(isShowCurrentlyBookable(morningShow, afternoonUtc)).toBe(false);
+    expect(isShowCurrentlyBookable(cutoffShow, afternoonUtc)).toBe(false);
+    expect(isShowCurrentlyBookable(eveningShow, afternoonUtc)).toBe(true);
+
+    // diff.ts prunes old Dec 6 show immediately on Dec 8
+    const oldShow = makeShow({ id: "s-old-dec06", showDate: "2026-12-06", showTime: "14:00" });
+    const diff = detectChanges({
+      prevMovies: [narniaMovie],
+      prevShows: [oldShow, eveningShow],
+      currMovies: [narniaMovie],
+      currShows: [eveningShow],
+      venues,
+      settings: {
+        enabled: true,
+        intervalMinutes: 1,
+        preferredBranchIds: [],
+        preferredSeatCount: 2,
+        notifyComingSoon: true,
+        notifyNewShowtime: true,
+        notifyReopened: true,
+        isSeeded: true,
+        lastSuccessfulCheckAt: NOW_ISO,
+        lastDetectedUpdateAt: null,
+        lastVenuesSyncAt: NOW_ISO,
+        visibilityHorizonDays: 2,
+        consecutiveErrors: 0
+      },
+      isInitialSeed: false,
+      nowUtcMs: afternoonUtc
+    });
+    expect(diff.expiredShowIdsToPrune).toContain("s-old-dec06");
   });
 
   it("enforces watchlistOnly on alerts and sends Filling Fast + Reopened alerts on watched shows", async () => {

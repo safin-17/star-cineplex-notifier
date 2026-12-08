@@ -1,3 +1,5 @@
+import { isShowCurrentlyBookable } from "../core/bookability.js";
+import { matchesSubscriberShowFilters } from "../core/filters.js";
 import type { KicholeClient } from "../core/kichole.js";
 import { runMonitorCheck } from "../core/monitor.js";
 import { findBestMiddleSeats } from "../core/seats.js";
@@ -21,6 +23,8 @@ import {
   formatMovieShowtimesMessage,
   formatNowShowingMessage,
   formatSeatsPickerMessage,
+  formatSettingsHubMessage,
+  formatShowWatchPickerMessage,
   formatStatusMessage,
   formatWatchlistMessage,
   formatWeekScheduleMessage,
@@ -219,7 +223,8 @@ export async function handleTelegramUpdate(
         settings,
         subscriber: sub,
         preferredBranchIds: sub.preferredBranchIds,
-        preferredSeatCount: sub.preferredSeatCount
+        preferredSeatCount: sub.preferredSeatCount,
+        nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id);
       await safeEditMessage(
@@ -264,6 +269,29 @@ export async function handleTelegramUpdate(
         view.inlineKeyboard
       );
       return { handled: true, action: data };
+    }
+
+    if (data === "nav:settings") {
+      const [settings, venues] = await Promise.all([
+        storage.getSettings(),
+        storage.getVenues()
+      ]);
+      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const view = formatSettingsHubMessage({
+        subscriber: sub,
+        venues,
+        settings,
+        isOwner
+      });
+      await telegram.answerCallbackQuery(cb.id);
+      await safeEditMessage(
+        telegram,
+        chatId,
+        messageId,
+        view.text,
+        view.inlineKeyboard
+      );
+      return { handled: true, action: "nav:settings" };
     }
 
     if (data === "nav:watch" || data === "wonly:toggle" || data.startsWith("wtog:")) {
@@ -422,7 +450,8 @@ export async function handleTelegramUpdate(
         movie,
         shows,
         venues,
-        subscriber: sub
+        subscriber: sub,
+        nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id, cbNote);
       await safeEditMessage(
@@ -451,9 +480,48 @@ export async function handleTelegramUpdate(
         shows,
         venues,
         subscriber: sub,
-        watchedShows
+        watchedShows,
+        nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id, "Stopped watching show");
+      await safeEditMessage(
+        telegram,
+        chatId,
+        messageId,
+        view.text,
+        view.inlineKeyboard
+      );
+      return { handled: true, action: data };
+    }
+
+    if (data.startsWith("swpick:")) {
+      const rest = data.slice("swpick:".length);
+      const colonIdx = rest.indexOf(":");
+      const selectedDate = colonIdx > 0 ? rest.slice(0, colonIdx).trim() : "";
+      const movieId = colonIdx > 0 ? rest.slice(colonIdx + 1).trim() : "";
+      const [settings, venues, movies, shows, watches] = await Promise.all([
+        storage.getSettings(),
+        storage.getVenues(),
+        storage.getMovies(),
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
+      ]);
+      const movie = movies.find((m) => m.id === movieId);
+      if (!movie || !selectedDate) {
+        await telegram.answerCallbackQuery(cb.id, "Movie not found");
+        return { handled: true, action: "swpick:not_found" };
+      }
+      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const view = formatShowWatchPickerMessage({
+        movie,
+        shows,
+        venues,
+        subscriber: sub,
+        selectedDate,
+        watchedShowIds: new Set(watches.map((w) => w.showId)),
+        nowUtcMs
+      });
+      await telegram.answerCallbackQuery(cb.id);
       await safeEditMessage(
         telegram,
         chatId,
@@ -503,54 +571,14 @@ export async function handleTelegramUpdate(
         cbNote = "Watching show for low seats & seat drops!";
       }
 
-      const branchFilter =
-        sub.preferredBranchIds.length > 0
-          ? new Set(sub.preferredBranchIds)
-          : null;
-      const topShows = shows
-        .filter(
-          (s) =>
-            s.movieId === movie.id &&
-            s.isBookable &&
-            (!branchFilter || branchFilter.has(s.venueId))
-        )
-        .sort((a, b) => {
-          if (a.showDate !== b.showDate)
-            return a.showDate.localeCompare(b.showDate);
-          return a.showTime.localeCompare(b.showTime);
-        })
-        .slice(0, 10);
-
-      const seatRecsByShowId = new Map<string, SeatBlockOption[]>();
-      if (
-        topShows.length > 0 &&
-        typeof client.fetchShowAvailability === "function"
-      ) {
-        const avails = await Promise.all(
-          topShows.map((s) =>
-            client.fetchShowAvailability(s.id).catch(() => null)
-          )
-        );
-        for (let i = 0; i < topShows.length; i++) {
-          const avail = avails[i];
-          const s = topShows[i]!;
-          if (!avail) continue;
-          const rec = findBestMiddleSeats(avail, sub.preferredSeatCount);
-          if (rec.bestOptions.length > 0) {
-            seatRecsByShowId.set(s.id, rec.bestOptions);
-          }
-        }
-      }
-
-      const view = formatMovieShowtimesMessage({
+      const view = formatShowWatchPickerMessage({
         movie,
         shows,
         venues,
         subscriber: sub,
-        preferredBranchIds: sub.preferredBranchIds,
-        preferredSeatCount: sub.preferredSeatCount,
-        seatRecsByShowId,
-        watchedShowIds: watchedSet
+        selectedDate: show.showDate,
+        watchedShowIds: watchedSet,
+        nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id, cbNote);
       await safeEditMessage(
@@ -629,7 +657,8 @@ export async function handleTelegramUpdate(
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount,
         isSubscribed: sub.isActive,
-        isOwner
+        isOwner,
+        nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id);
       await safeEditMessage(
@@ -686,12 +715,11 @@ export async function handleTelegramUpdate(
         movieId = data.slice("movie:".length).trim();
       }
 
-      const [settings, venues, movies, shows, watches] = await Promise.all([
+      const [settings, venues, movies, shows] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows(),
-        storage.getShowWatchesByChat(chatId)
+        storage.getShows()
       ]);
       const movie = movies.find((m) => m.id === movieId);
       if (!movie) {
@@ -699,24 +727,30 @@ export async function handleTelegramUpdate(
         return { handled: true, action: "movie:not_found" };
       }
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
-      const branchFilter =
-        sub.preferredBranchIds.length > 0
-          ? new Set(sub.preferredBranchIds)
-          : null;
-      const topShows = shows
+      const matchingShows = shows
         .filter(
           (s) =>
             s.movieId === movie.id &&
-            s.isBookable &&
-            (!branchFilter || branchFilter.has(s.venueId)) &&
-            (!selectedDate || s.showDate === selectedDate)
+            isShowCurrentlyBookable(s, nowUtcMs) &&
+            matchesSubscriberShowFilters(s, sub)
         )
         .sort((a, b) => {
           if (a.showDate !== b.showDate)
             return a.showDate.localeCompare(b.showDate);
           return a.showTime.localeCompare(b.showTime);
-        })
-        .slice(0, 10);
+        });
+
+      const availableDates = Array.from(
+        new Set(matchingShows.map((s) => s.showDate))
+      ).sort();
+      const activeDate =
+        selectedDate && availableDates.includes(selectedDate)
+          ? selectedDate
+          : (availableDates[0] ?? null);
+
+      const topShows = activeDate
+        ? matchingShows.filter((s) => s.showDate === activeDate).slice(0, 10)
+        : [];
 
       const seatRecsByShowId = new Map<string, SeatBlockOption[]>();
       if (
@@ -747,8 +781,8 @@ export async function handleTelegramUpdate(
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount,
         seatRecsByShowId,
-        watchedShowIds: new Set(watches.map((w) => w.showId)),
-        selectedDate
+        selectedDate: activeDate,
+        nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id);
       await safeEditMessage(
@@ -789,7 +823,8 @@ export async function handleTelegramUpdate(
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount,
         isSubscribed: sub.isActive,
-        isOwner
+        isOwner,
+        nowUtcMs
       });
       await telegram.answerCallbackQuery(
         cb.id,
@@ -978,7 +1013,8 @@ export async function handleTelegramUpdate(
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount,
         isSubscribed: sub.isActive,
-        isOwner
+        isOwner,
+        nowUtcMs
       });
       await telegram.sendMessage(view.text, {
         chatId,
@@ -1003,7 +1039,8 @@ export async function handleTelegramUpdate(
         settings,
         subscriber: sub,
         preferredBranchIds: sub.preferredBranchIds,
-        preferredSeatCount: sub.preferredSeatCount
+        preferredSeatCount: sub.preferredSeatCount,
+        nowUtcMs
       });
       await telegram.sendMessage(view.text, {
         chatId,
@@ -1055,13 +1092,33 @@ export async function handleTelegramUpdate(
         shows,
         venues,
         subscriber: sub,
-        watchedShows
+        watchedShows,
+        nowUtcMs
       });
       await telegram.sendMessage(view.text, {
         chatId,
         inlineKeyboard: view.inlineKeyboard
       });
       return { handled: true, action: "/watch" };
+    }
+
+    case "/settings": {
+      const [settings, venues] = await Promise.all([
+        storage.getSettings(),
+        storage.getVenues()
+      ]);
+      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const view = formatSettingsHubMessage({
+        subscriber: sub,
+        venues,
+        settings,
+        isOwner
+      });
+      await telegram.sendMessage(view.text, {
+        chatId,
+        inlineKeyboard: view.inlineKeyboard
+      });
+      return { handled: true, action: "/settings" };
     }
 
     case "/filters":
@@ -1114,7 +1171,8 @@ export async function handleTelegramUpdate(
           movie: matches[0]!,
           shows,
           venues,
-          subscriber: sub
+          subscriber: sub,
+          nowUtcMs
         });
         await telegram.sendMessage(view.text, {
           chatId,

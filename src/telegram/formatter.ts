@@ -2,10 +2,12 @@ import {
   buildMovieUrl,
   buildShowBookingUrl,
   formatDhakaTimestamp,
+  formatHumanDateLabel,
   formatPriceBdt,
   formatTime12h,
   getDhakaWeekDates,
-  isComingSoonMovie
+  isComingSoonMovie,
+  isShowCurrentlyBookable
 } from "../core/bookability.js";
 import {
   describeActiveFilters,
@@ -190,12 +192,20 @@ export function buildQuickNavRows(
     | "movies"
     | "week"
     | "watch"
+    | "settings"
     | "filters"
     | "comingsoon"
     | "branches"
     | "seats"
     | "status"
 ): TelegramInlineKeyboard {
+  const isSettingsSub =
+    activeTab === "settings" ||
+    activeTab === "filters" ||
+    activeTab === "branches" ||
+    activeTab === "seats" ||
+    activeTab === "comingsoon" ||
+    activeTab === "status";
   return [
     [
       {
@@ -211,29 +221,56 @@ export function buildQuickNavRows(
         callback_data: "nav:watch"
       },
       {
-        text: `${activeTab === "filters" ? "• " : ""}🎛 Filters`,
-        callback_data: "nav:filters"
-      }
-    ],
-    [
-      {
-        text: `${activeTab === "branches" ? "• " : ""}📍 Branches`,
-        callback_data: "nav:branches"
-      },
-      {
-        text: `${activeTab === "seats" ? "• " : ""}🎯 Seats`,
-        callback_data: "nav:seats"
-      },
-      {
-        text: `${activeTab === "comingsoon" ? "• " : ""}📣 Soon`,
-        callback_data: "nav:comingsoon"
-      },
-      {
-        text: `${activeTab === "status" ? "• " : ""}📊 Status`,
-        callback_data: "nav:status"
+        text: `${isSettingsSub ? "• " : ""}⚙️ Settings`,
+        callback_data: "nav:settings"
       }
     ]
   ];
+}
+
+export function formatSettingsHubMessage(input: {
+  subscriber: SubscriberRecord;
+  venues: VenueRecord[];
+  settings: MonitorSettings;
+  isOwner: boolean;
+}): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
+  const { subscriber, venues, settings, isOwner } = input;
+  const filterSummary = describeActiveFilters(subscriber, venues);
+
+  const text = [
+    "⚙️ <b>Settings &amp; Tools</b>",
+    "",
+    `• <b>Active Filters:</b> ${escapeHtml(filterSummary)}`,
+    `• <b>Middle Seats:</b> ${subscriber.preferredSeatCount} side-by-side`,
+    `• <b>Global Monitor:</b> ${settings.enabled ? "🟢 Active" : "⏸ Paused"} (every ${settings.intervalMinutes} min)`
+  ].join("\n");
+
+  const inlineKeyboard: TelegramInlineKeyboard = [
+    [
+      { text: "📍 Branches", callback_data: "nav:branches" },
+      { text: "🎛 Filters", callback_data: "nav:filters" }
+    ],
+    [
+      {
+        text: `🎯 Middle Seats (${subscriber.preferredSeatCount})`,
+        callback_data: "nav:seats"
+      },
+      { text: "📣 Coming Soon", callback_data: "nav:comingsoon" }
+    ],
+    [
+      { text: "📊 Monitor Status", callback_data: "nav:status" },
+      ...(isOwner
+        ? [
+            settings.enabled
+              ? { text: "⏸ Pause", callback_data: "monitor:pause" }
+              : { text: "▶️ Resume", callback_data: "monitor:resume" }
+          ]
+        : [])
+    ],
+    ...buildQuickNavRows("settings")
+  ];
+
+  return { text, inlineKeyboard };
 }
 
 function truncateLabel(text: string, maxLen = 28): string {
@@ -250,14 +287,16 @@ export function formatStatusMessage(input: {
   preferredSeatCount?: number;
   isSubscribed?: boolean;
   isOwner?: boolean;
+  nowUtcMs?: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
   const { settings, venues, movies, shows } = input;
+  const nowUtcMs = input.nowUtcMs ?? Date.now();
   const branchIds = input.preferredBranchIds ?? settings.preferredBranchIds;
   const seatCount = input.preferredSeatCount ?? settings.preferredSeatCount;
   const isSubscribed = input.isSubscribed ?? true;
   const isOwner = input.isOwner ?? true;
 
-  const bookableShows = shows.filter((s) => s.isBookable);
+  const bookableShows = shows.filter((s) => isShowCurrentlyBookable(s, nowUtcMs));
   const bookableMovieIds = new Set(bookableShows.map((s) => s.movieId));
   const comingSoonCount = movies.filter(
     (m) => !bookableMovieIds.has(m.id) && isComingSoonMovie(m)
@@ -306,8 +345,10 @@ export function formatNowShowingMessage(input: {
   subscriber?: SubscriberRecord;
   preferredBranchIds?: string[];
   preferredSeatCount?: number;
+  nowUtcMs?: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
   const { movies, shows, venues, settings, subscriber } = input;
+  const nowUtcMs = input.nowUtcMs ?? Date.now();
   const branchIds =
     subscriber?.preferredBranchIds ??
     input.preferredBranchIds ??
@@ -336,7 +377,7 @@ export function formatNowShowingMessage(input: {
 
   const byMovie = new Map<string, ShowRecord[]>();
   for (const s of shows) {
-    if (!s.isBookable) continue;
+    if (!isShowCurrentlyBookable(s, nowUtcMs)) continue;
     if (!matchesSubscriberShowFilters(s, filterSub)) continue;
     const list = byMovie.get(s.movieId) ?? [];
     list.push(s);
@@ -374,7 +415,9 @@ export function formatNowShowingMessage(input: {
         movieShows.map((s) => venueMap.get(s.venueId)?.shortCode ?? s.venueId)
       )
     ).join(", ");
-    const dates = Array.from(new Set(movieShows.map((s) => s.showDate))).sort();
+    const dates = Array.from(new Set(movieShows.map((s) => s.showDate)))
+      .sort()
+      .map((d) => formatHumanDateLabel(d, nowUtcMs));
     lines.push(
       `• <a href="${buildMovieUrl(movie.slug)}"><b>${escapeHtml(movie.titleEn)}</b></a> — ${movieShows.length} shows (${escapeHtml(branches)}) [${escapeHtml(dates.join(", "))}]`
     );
@@ -403,8 +446,8 @@ export function formatMovieShowtimesMessage(input: {
   preferredBranchIds: string[];
   preferredSeatCount: number;
   seatRecsByShowId: Map<string, SeatBlockOption[]>;
-  watchedShowIds?: Set<string>;
   selectedDate?: string | null;
+  nowUtcMs?: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
   const {
     movie,
@@ -414,9 +457,9 @@ export function formatMovieShowtimesMessage(input: {
     preferredBranchIds,
     preferredSeatCount,
     seatRecsByShowId,
-    watchedShowIds,
     selectedDate = null
   } = input;
+  const nowUtcMs = input.nowUtcMs ?? Date.now();
   const venueMap = new Map(venues.map((v) => [v.id, v]));
   const filterSub: Pick<
     SubscriberRecord,
@@ -437,7 +480,7 @@ export function formatMovieShowtimesMessage(input: {
     .filter(
       (s) =>
         s.movieId === movie.id &&
-        s.isBookable &&
+        isShowCurrentlyBookable(s, nowUtcMs) &&
         matchesSubscriberShowFilters(s, filterSub)
     )
     .sort((a, b) => {
@@ -450,21 +493,26 @@ export function formatMovieShowtimesMessage(input: {
     new Set(allMovieShows.map((s) => s.showDate))
   ).sort();
 
-  const filtered = selectedDate
-    ? allMovieShows.filter((s) => s.showDate === selectedDate)
-    : allMovieShows;
+  // Always show a single day at a time (default to earliest available date, e.g. Today or Tomorrow)
+  const activeDate =
+    selectedDate && availableDates.includes(selectedDate)
+      ? selectedDate
+      : (availableDates[0] ?? null);
+
+  const filtered = activeDate
+    ? allMovieShows.filter((s) => s.showDate === activeDate)
+    : [];
 
   const filterSummary = describeActiveFilters(filterSub, venues);
   const inWatchlist = subscriber?.watchlistMovieIds.includes(movie.id) ?? false;
 
-  if (filtered.length === 0) {
+  if (!activeDate || filtered.length === 0) {
     return {
-      text: `🎬 <b>${escapeHtml(movie.titleEn)}</b>\n🎛 <b>${escapeHtml(filterSummary)}</b>${selectedDate ? ` · 📅 <b>${escapeHtml(selectedDate)}</b>` : ""}\n\nNo bookable showtimes match your current filters right now.`,
+      text: `🎬 <b>${escapeHtml(movie.titleEn)}</b>\n🎛 <b>${escapeHtml(filterSummary)}</b>\n\nNo upcoming bookable showtimes match your current filters right now.`,
       inlineKeyboard: [
         [
           { text: "« Movies", callback_data: "nav:movies" },
-          { text: "🎛 Filters", callback_data: "nav:filters" },
-          { text: "📍 Branches", callback_data: "nav:branches" }
+          { text: "⚙️ Settings", callback_data: "nav:settings" }
         ],
         [
           { text: "ℹ️ Movie Info", callback_data: `minfo:${movie.id}` },
@@ -472,103 +520,139 @@ export function formatMovieShowtimesMessage(input: {
             text: inWatchlist ? "✅ Watchlisted" : "⭐ Watchlist",
             callback_data: `witog:${movie.id}`
           }
-        ],
-        [{ text: "🎬 Full Movie Page", url: buildMovieUrl(movie.slug) }]
+        ]
       ]
     };
   }
 
+  const dayLabel = formatHumanDateLabel(activeDate, nowUtcMs);
   const lines = [
     `🎬 <b>${escapeHtml(movie.titleEn)}</b>`,
-    `🎛 <b>${escapeHtml(filterSummary)}</b>${selectedDate ? ` · 📅 <b>${escapeHtml(selectedDate)}</b>` : ""} · 🎯 Best <b>${preferredSeatCount}</b> seats`,
+    `📅 <b>${escapeHtml(dayLabel)} (${escapeHtml(activeDate.slice(5))})</b> · 🎛 ${escapeHtml(filterSummary)}`,
     ""
   ];
 
-  // Group by venue -> date
-  const byVenue = new Map<string, Map<string, ShowRecord[]>>();
-  for (const s of filtered.slice(0, 14)) {
-    let byDate = byVenue.get(s.venueId);
-    if (!byDate) {
-      byDate = new Map<string, ShowRecord[]>();
-      byVenue.set(s.venueId, byDate);
-    }
-    const list = byDate.get(s.showDate) ?? [];
+  // Group by venue for the selected day
+  const byVenue = new Map<string, ShowRecord[]>();
+  for (const s of filtered.slice(0, 12)) {
+    const list = byVenue.get(s.venueId) ?? [];
     list.push(s);
-    byDate.set(s.showDate, list);
+    byVenue.set(s.venueId, list);
   }
 
-  for (const [venueId, byDate] of byVenue.entries()) {
+  for (const [venueId, vShows] of byVenue.entries()) {
     const venue = venueMap.get(venueId);
-    const vLabel = venue ? `${venue.nameEn} (${venue.shortCode})` : venueId;
+    const vLabel = venue ? `${venue.nameEn.split(",")[0]} (${venue.shortCode})` : venueId;
     lines.push(`📍 <b>${escapeHtml(vLabel)}</b>`);
-    for (const [date, dShows] of byDate.entries()) {
-      for (const s of dShows) {
-        const fmt = s.format && s.format !== "2D" ? ` ${s.format}` : "";
-        const price = formatPriceBdt(s.minPriceBdt, s.maxPriceBdt);
-        const recs = seatRecsByShowId.get(s.id);
-        const recText =
-          recs && recs.length > 0
-            ? ` → 🎯 <b>${escapeHtml(recs[0]!.labels.join(", "))}</b> (${escapeHtml(recs[0]!.category)})`
-            : "";
-        lines.push(
-          `  • ${escapeHtml(date.slice(5))} <b>${escapeHtml(formatTime12h(s.showTime))}</b>${escapeHtml(fmt)} (${s.availableSeats} seats${price ? `, ${price}` : ""})${recText}`
-        );
-      }
+    for (const s of vShows) {
+      const fmt = s.format && s.format !== "2D" ? ` ${s.format}` : "";
+      const price = s.minPriceBdt !== null
+        ? (s.minPriceBdt === s.maxPriceBdt || s.maxPriceBdt === null
+            ? `৳${s.minPriceBdt}`
+            : `৳${s.minPriceBdt}–${s.maxPriceBdt}`)
+        : null;
+      const recs = seatRecsByShowId.get(s.id);
+      const recText =
+        recs && recs.length > 0
+          ? ` · 🎯 <b>${escapeHtml(recs[0]!.labels.join(", "))}</b>`
+          : "";
+      lines.push(
+        `  • <b>${escapeHtml(formatTime12h(s.showTime))}</b>${escapeHtml(fmt)} · ${s.availableSeats} seats${price ? ` · ${price}` : ""}${recText}`
+      );
     }
   }
 
-  if (filtered.length > 14) {
-    lines.push(`\n<i>+ ${filtered.length - 14} more showtime(s) on Star Cineplex</i>`);
+  if (filtered.length > 12) {
+    lines.push(`\n<i>+ ${filtered.length - 12} more showtime(s) on Star Cineplex</i>`);
   }
 
-  lines.push("", "<i>Tap 🎟 to open the seat map, or 👀 to watch a show for low seats &amp; seat drops:</i>");
+  lines.push("", "<i>Tap any showtime below to open its seat map:</i>");
 
   const inlineKeyboard: TelegramInlineKeyboard = [];
   for (const s of filtered.slice(0, 10)) {
     const code = venueMap.get(s.venueId)?.shortCode ?? "";
+    const fmt = s.format && s.format !== "2D" ? ` (${s.format})` : "";
     const recs = seatRecsByShowId.get(s.id);
     const seatHint =
       recs && recs.length > 0 ? ` · 🎯 ${recs[0]!.labels.join(",")}` : "";
-    const btnText = `🎟 ${code} ${s.showDate.slice(5)} ${formatTime12h(s.showTime)}${seatHint}`;
-    const isWatched = watchedShowIds?.has(s.id) ?? false;
-    inlineKeyboard.push([
-      { text: btnText, url: buildShowBookingUrl(s.id) },
-      { text: isWatched ? "✅👀" : "👀", callback_data: `swatch:${s.id}` }
-    ]);
+    const btnText = `🎟 ${code} · ${formatTime12h(s.showTime)}${fmt}${seatHint}`;
+    inlineKeyboard.push([{ text: btnText, url: buildShowBookingUrl(s.id) }]);
   }
 
   if (availableDates.length > 1) {
-    const dateRow: TelegramInlineButton[] = [
-      {
-        text: `${selectedDate === null ? "• " : ""}All Dates`,
-        callback_data: `movie:${movie.id}`
-      },
-      ...availableDates.slice(0, 4).map((d) => ({
-        text: `${selectedDate === d ? "• " : ""}${d.slice(5)}`,
+    const dateRow: TelegramInlineButton[] = availableDates
+      .slice(0, 4)
+      .map((d) => ({
+        text: `${activeDate === d ? "• " : ""}${formatHumanDateLabel(d, nowUtcMs)}`,
         callback_data: `wmov:${d}:${movie.id}`
-      }))
-    ];
+      }));
     inlineKeyboard.push(dateRow);
   }
 
   inlineKeyboard.push([
-    { text: "ℹ️ Movie Info", callback_data: `minfo:${movie.id}` },
     {
-      text: inWatchlist ? "✅ Watchlisted" : "⭐ Add to Watchlist",
+      text: inWatchlist ? "✅ Watchlisted" : "⭐ Watchlist",
       callback_data: `witog:${movie.id}`
-    }
-  ]);
-  inlineKeyboard.push([
-    { text: "« Movies", callback_data: "nav:movies" },
-    { text: "📅 Week", callback_data: "nav:week" },
-    { text: "🎛 Filters", callback_data: "nav:filters" },
-    { text: `🎯 Seats (${preferredSeatCount})`, callback_data: "nav:seats" }
-  ]);
-  inlineKeyboard.push([
-    { text: "🎬 All Showtimes on Website", url: buildMovieUrl(movie.slug) }
+    },
+    { text: "👀 Watch Show", callback_data: `swpick:${activeDate}:${movie.id}` },
+    { text: "« Movies", callback_data: "nav:movies" }
   ]);
 
   return { text: lines.join("\n"), inlineKeyboard };
+}
+
+export function formatShowWatchPickerMessage(input: {
+  movie: MovieRecord;
+  shows: ShowRecord[];
+  venues: VenueRecord[];
+  subscriber: SubscriberRecord;
+  selectedDate: string;
+  watchedShowIds: Set<string>;
+  nowUtcMs?: number;
+}): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
+  const { movie, shows, venues, subscriber, selectedDate, watchedShowIds } = input;
+  const nowUtcMs = input.nowUtcMs ?? Date.now();
+  const venueMap = new Map(venues.map((v) => [v.id, v]));
+  const dayShows = shows
+    .filter(
+      (s) =>
+        s.movieId === movie.id &&
+        s.showDate === selectedDate &&
+        isShowCurrentlyBookable(s, nowUtcMs) &&
+        matchesSubscriberShowFilters(s, subscriber)
+    )
+    .sort((a, b) => a.showTime.localeCompare(b.showTime));
+
+  const dayLabel = formatHumanDateLabel(selectedDate, nowUtcMs);
+  const text = [
+    `👀 <b>Watch Showtimes · ${escapeHtml(movie.titleEn)}</b>`,
+    `📅 <b>${escapeHtml(dayLabel)} (${escapeHtml(selectedDate.slice(5))})</b>`,
+    "",
+    "Tap a showtime to get alerted if seats drop to <b>≤20 left</b> or if a sold-out show reopens:"
+  ].join("\n");
+
+  const inlineKeyboard: TelegramInlineKeyboard = dayShows
+    .slice(0, 10)
+    .map((s) => {
+      const code = venueMap.get(s.venueId)?.shortCode ?? "";
+      const isW = watchedShowIds.has(s.id);
+      return [
+        {
+          text: `${isW ? "✅ Watching · " : "👀 "}${code} · ${formatTime12h(s.showTime)} (${s.availableSeats} seats)`,
+          callback_data: `swatch:${s.id}`
+        }
+      ];
+    });
+
+  inlineKeyboard.push([
+    {
+      text: "« Back to Showtimes",
+      callback_data: `wmov:${selectedDate}:${movie.id}`
+    },
+    { text: "⭐ Watchlist", callback_data: "nav:watch" }
+  ]);
+
+  return { text, inlineKeyboard };
 }
 
 export function formatWeekScheduleMessage(input: {
@@ -616,7 +700,7 @@ export function formatWeekScheduleMessage(input: {
 
   const bookableByDate = new Map<string, ShowRecord[]>();
   for (const s of shows) {
-    if (!s.isBookable) continue;
+    if (!isShowCurrentlyBookable(s, nowUtcMs)) continue;
     if (!matchesSubscriberShowFilters(s, filterSub)) continue;
     const list = bookableByDate.get(s.showDate) ?? [];
     list.push(s);
@@ -634,10 +718,11 @@ export function formatWeekScheduleMessage(input: {
 
   const dayTabs: TelegramInlineButton[] = weekDates.map((d) => {
     const count = bookableByDate.get(d.date)?.length ?? 0;
+    const human = formatHumanDateLabel(d.date, nowUtcMs);
     const prefix =
       selectedDate === d.date ? "• " : count > 0 ? "✅ " : "";
     return {
-      text: `${prefix}${d.label}`,
+      text: `${prefix}${human}`,
       callback_data: `week:day:${d.date}`
     };
   });
@@ -663,10 +748,15 @@ export function formatWeekScheduleMessage(input: {
 
     for (const d of allDays) {
       const dayShows = bookableByDate.get(d.date) ?? [];
+      const human = formatHumanDateLabel(d.date, nowUtcMs);
+      const dayDisplay =
+        human === "Today" || human === "Tomorrow"
+          ? `${human} (${d.date.slice(5)})`
+          : `${d.dayShort} ${d.date.slice(5)}`;
       if (dayShows.length > 0) {
         const mCount = new Set(dayShows.map((s) => s.movieId)).size;
         lines.push(
-          `✅ <b>${escapeHtml(d.dayShort)} ${escapeHtml(d.date.slice(5))}</b> — ${mCount} movie(s), ${dayShows.length} shows`
+          `✅ <b>${escapeHtml(dayDisplay)}</b> — ${mCount} movie(s), ${dayShows.length} shows`
         );
       } else {
         const releasing = movies.filter(
@@ -679,7 +769,7 @@ export function formatWeekScheduleMessage(input: {
             ? ` (Expected: ${releasing.map((m) => escapeHtml(m.titleEn)).join(", ")})`
             : "";
         lines.push(
-          `⏳ <b>${escapeHtml(d.dayShort)} ${escapeHtml(d.date.slice(5))}</b> — Not published yet${relNote}`
+          `⏳ <b>${escapeHtml(dayDisplay)}</b> — Not published yet${relNote}`
         );
       }
     }
@@ -809,8 +899,10 @@ export function formatWatchlistMessage(input: {
   venues: VenueRecord[];
   subscriber: SubscriberRecord;
   watchedShows: ShowWatchRecord[];
+  nowUtcMs?: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
   const { movies, shows, venues, subscriber, watchedShows } = input;
+  const nowUtcMs = input.nowUtcMs ?? Date.now();
   const watchedSet = new Set(subscriber.watchlistMovieIds);
   const showMap = new Map(shows.map((s) => [s.id, s]));
   const movieMap = new Map(movies.map((m) => [m.id, m]));
@@ -818,7 +910,7 @@ export function formatWatchlistMessage(input: {
 
   // Candidate movies: already watched + coming soon + currently bookable
   const bookableIds = new Set(
-    shows.filter((s) => s.isBookable).map((s) => s.movieId)
+    shows.filter((s) => isShowCurrentlyBookable(s, nowUtcMs)).map((s) => s.movieId)
   );
   const candidates = movies
     .filter(
@@ -994,10 +1086,14 @@ export function formatMovieInfoMessage(input: {
   shows: ShowRecord[];
   venues: VenueRecord[];
   subscriber: SubscriberRecord;
+  nowUtcMs?: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
   const { movie, shows, venues, subscriber } = input;
+  const nowUtcMs = input.nowUtcMs ?? Date.now();
   const venueMap = new Map(venues.map((v) => [v.id, v]));
-  const bookableShows = shows.filter((s) => s.movieId === movie.id && s.isBookable);
+  const bookableShows = shows.filter(
+    (s) => s.movieId === movie.id && isShowCurrentlyBookable(s, nowUtcMs)
+  );
   const inWatchlist = subscriber.watchlistMovieIds.includes(movie.id);
 
   const metaParts: string[] = [];

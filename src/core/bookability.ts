@@ -84,6 +84,23 @@ export function isShowBookable(
   return nowUtcMs < showStartUtcMs - cutoffMin * 60_000;
 }
 
+export function isShowCurrentlyBookable(
+  show: Pick<
+    ShowRecord,
+    | "isBookable"
+    | "status"
+    | "salesChannel"
+    | "onlineSeats"
+    | "availableSeats"
+    | "showDate"
+    | "showTime"
+    | "cutoffMinutes"
+  >,
+  nowUtcMs: number
+): boolean {
+  return show.isBookable && isShowBookable(show, nowUtcMs);
+}
+
 export function isComingSoonMovie(
   movie: Pick<MovieRecord, "bdReleaseMode" | "releaseClassification">
 ): boolean {
@@ -157,6 +174,22 @@ export function getDhakaWeekDates(
     });
   }
   return result;
+}
+
+export function formatHumanDateLabel(
+  dateStr: string,
+  nowUtcMs: number
+): string {
+  const today = getDhakaDateString(nowUtcMs, 0);
+  if (dateStr === today) return "Today";
+  const tomorrow = getDhakaDateString(nowUtcMs, 1);
+  if (dateStr === tomorrow) return "Tomorrow";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!m) return dateStr;
+  const day = new Date(
+    Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  ).getUTCDay();
+  return `${WEEKDAYS_SHORT[day] ?? "Day"} ${m[3]}`;
 }
 
 export function formatDhakaTimestamp(isoOrMs: string | number | null): string {

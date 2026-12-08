@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { handleApiRequest, type ApiEnv } from "../src/api/routes.js";
+import { getDhakaDateString } from "../src/core/bookability.js";
 import type { KicholeClient } from "../src/core/kichole.js";
 import type { MovieRecord, ShowRecord, VenueRecord } from "../src/core/types.js";
 import { InMemoryStorageAdapter } from "../src/db/memory.js";
@@ -60,7 +61,7 @@ const shows: ShowRecord[] = [
     id: "s-1",
     movieId: "m-1",
     venueId: "v-bsc",
-    showDate: "2026-12-05",
+    showDate: getDhakaDateString(Date.now(), 1),
     showTime: "19:30",
     format: "2D",
     language: "en",

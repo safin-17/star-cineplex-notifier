@@ -446,7 +446,8 @@ describe("multi-user & Telegram group support", () => {
       storage,
       telegram,
       client,
-      authorizedChatId: "1001"
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
     });
     sentPayloads.length = 0;
 
@@ -462,7 +463,8 @@ describe("multi-user & Telegram group support", () => {
       storage,
       telegram,
       client,
-      authorizedChatId: "1001"
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
     });
 
     const moviesMsg = sentPayloads[0]?.body as {
@@ -472,7 +474,7 @@ describe("multi-user & Telegram group support", () => {
       .flat()
       .map((b) => b.callback_data);
     expect(flatCallbacks).toContain("movie:m-1");
-    expect(flatCallbacks).toContain("nav:branches");
+    expect(flatCallbacks).toContain("nav:settings");
 
     // Tap movie:m-1 -> edits message with ONLY SKS showtime, live 🎯 middle seats, and direct /shows/s-sks-1/seats URL
     sentPayloads.length = 0;
@@ -491,7 +493,8 @@ describe("multi-user & Telegram group support", () => {
       storage,
       telegram,
       client,
-      authorizedChatId: "1001"
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
     });
 
     const editCall = sentPayloads.find((p) => p.url.endsWith("/editMessageText"));

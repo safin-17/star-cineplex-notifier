@@ -207,12 +207,15 @@ export function detectChanges(input: DetectChangesInput): DetectChangesOutput {
     }
   }
 
-  // Prune shows older than 2 days in Asia/Dhaka
-  const pruneCutoffDate = getDhakaDateString(nowUtcMs, -2);
+  // Prune past shows (before today in Asia/Dhaka) or shows no longer returned by API
+  const todayDhaka = getDhakaDateString(nowUtcMs, 0);
   const currShowIdSet = new Set(currShows.map((s) => s.id));
   const expiredShowIdsToPrune: string[] = [];
   for (const prev of prevShows) {
-    if (!currShowIdSet.has(prev.id) && prev.showDate < pruneCutoffDate) {
+    if (
+      prev.showDate < todayDhaka ||
+      (currShows.length > 0 && !currShowIdSet.has(prev.id))
+    ) {
       expiredShowIdsToPrune.push(prev.id);
     }
   }

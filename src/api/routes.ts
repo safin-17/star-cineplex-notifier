@@ -2,7 +2,8 @@ import {
   buildMovieUrl,
   buildShowBookingUrl,
   formatTime12h,
-  isComingSoonMovie
+  isComingSoonMovie,
+  isShowCurrentlyBookable
 } from "../core/bookability.js";
 import type { KicholeClient } from "../core/kichole.js";
 import { runMonitorCheck } from "../core/monitor.js";
@@ -85,7 +86,8 @@ export async function handleApiRequest(
         storage.getActiveSubscribers()
       ]);
 
-    const bookableShows = shows.filter((s) => s.isBookable);
+    const nowMs = Date.now();
+    const bookableShows = shows.filter((s) => isShowCurrentlyBookable(s, nowMs));
     const bookableMovieIds = new Set(bookableShows.map((s) => s.movieId));
     const comingSoonMovies = movies.filter(
       (m) => !bookableMovieIds.has(m.id) && isComingSoonMovie(m)
@@ -149,9 +151,10 @@ export async function handleApiRequest(
       showsByMovie.set(s.movieId, list);
     }
 
+    const nowMs = Date.now();
     const enriched = movies.map((m) => {
       const mShows = showsByMovie.get(m.id) ?? [];
-      const bookable = mShows.filter((s) => s.isBookable);
+      const bookable = mShows.filter((s) => isShowCurrentlyBookable(s, nowMs));
       const totalAvailableSeats = bookable.reduce(
         (sum, s) => sum + s.availableSeats,
         0
@@ -203,7 +206,7 @@ export async function handleApiRequest(
               totalSeats: s.totalSeats,
               minPriceBdt: s.minPriceBdt,
               maxPriceBdt: s.maxPriceBdt,
-              isBookable: s.isBookable,
+              isBookable: isShowCurrentlyBookable(s, nowMs),
               bookingUrl: buildShowBookingUrl(s.id)
             }))
           };
