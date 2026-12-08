@@ -6,7 +6,7 @@ import {
 } from "../src/core/filters.js";
 import type { KicholeClient } from "../src/core/kichole.js";
 import { runMonitorCheck } from "../src/core/monitor.js";
-import { findBestMiddleSeats, renderAsciiSeatMap } from "../src/core/seats.js";
+import { findBestMiddleSeats } from "../src/core/seats.js";
 import type {
   MovieRecord,
   RawShowAvailability,
@@ -163,17 +163,7 @@ describe("v2 feature pack", () => {
     ).toBe(false);
   });
 
-  it("renders compact ASCII mini seat map with screen header, aisles, and ★ best middle seats", () => {
-    const avail = makeAvail("show-1");
-    const rec = findBestMiddleSeats(avail, 2);
-    const ascii = renderAsciiSeatMap(avail, rec.bestOptions);
-    expect(ascii).toContain("SCREEN");
-    expect(ascii).toContain("★");
-    expect(ascii).toContain("×");
-    expect(ascii).toContain("·");
-  });
-
-  it("handles /watch, /filters, /search, smap:, and swatch: callbacks with <=64-byte callback_data", async () => {
+  it("handles /watch, /filters, /search (no synopsis/trailer), and 1-tap swatch: on showtimes", async () => {
     const storage = new InMemoryStorageAdapter();
     await storage.upsertVenues(venues);
     await storage.upsertMovies([narniaMovie, otherMovie]);
@@ -202,7 +192,7 @@ describe("v2 feature pack", () => {
       fetchShowAvailability: vi.fn(async (id: string) => makeAvail(id))
     } as unknown as KicholeClient;
 
-    // 1. /search narnia -> shows synopsis, trailer URL, and witog button
+    // 1. /search narnia -> shows details & witog button, WITHOUT synopsis or trailer URL
     await handleTelegramUpdate({
       update: { message: { message_id: 1, from: { id: 1001 }, chat: { id: 1001, type: "private" }, text: "/search narnia" } },
       storage,
@@ -215,9 +205,10 @@ describe("v2 feature pack", () => {
       text: string;
       reply_markup?: { inline_keyboard: Array<Array<{ url?: string; callback_data?: string }>> };
     };
-    expect(searchMsg.text).toContain("Two children discover a magical world");
+    expect(searchMsg.text).toContain("Narnia: The Magician's Nephew");
+    expect(searchMsg.text).not.toContain("Two children discover a magical world");
     const searchUrls = searchMsg.reply_markup?.inline_keyboard.flat().map((b) => b.url);
-    expect(searchUrls).toContain("https://www.youtube.com/watch?v=gDJ-ini7fF0");
+    expect(searchUrls).not.toContain("https://www.youtube.com/watch?v=gDJ-ini7fF0");
     const searchCbs = searchMsg.reply_markup?.inline_keyboard
       .flat()
       .map((b) => b.callback_data)
@@ -283,14 +274,14 @@ describe("v2 feature pack", () => {
     expect(subAfterFlt?.weekendOnly).toBe(true);
     expect(subAfterFlt?.maxPriceBdt).toBe(700);
 
-    // 4. smap:<showId> renders <pre> seat map, and swatch:<showId> creates show watch
+    // 4. movie:<id> shows 👀 (swatch:) button beside showtime, and tapping swatch:<showId> creates show watch & flips to ✅👀
     sentPayloads.length = 0;
     await handleTelegramUpdate({
       update: {
         callback_query: {
-          id: "cb-smap",
+          id: "cb-mov",
           from: { id: 1001 },
-          data: `smap:${show.id}`,
+          data: `movie:${narniaMovie.id}`,
           message: { message_id: 1, chat: { id: 1001, type: "private" } }
         }
       },
@@ -300,9 +291,13 @@ describe("v2 feature pack", () => {
       authorizedChatId: "1001",
       nowUtcMs: NOW_UTC
     });
-    const smapEdit = sentPayloads.find((p) => p.url.endsWith("/editMessageText"));
-    expect(String(smapEdit?.body.text)).toContain("<pre>");
+    const movEdit = sentPayloads.find((p) => p.url.endsWith("/editMessageText"));
+    const movCbs = (movEdit?.body.reply_markup as {
+      inline_keyboard: Array<Array<{ callback_data?: string }>>;
+    }).inline_keyboard.flat().map((b) => b.callback_data);
+    expect(movCbs).toContain(`swatch:${show.id}`);
 
+    sentPayloads.length = 0;
     await handleTelegramUpdate({
       update: {
         callback_query: {
@@ -321,6 +316,11 @@ describe("v2 feature pack", () => {
     const watches = await storage.getShowWatchesByChat("1001");
     expect(watches).toHaveLength(1);
     expect(watches[0]?.showId).toBe(show.id);
+    const swatchEdit = sentPayloads.find((p) => p.url.endsWith("/editMessageText"));
+    const swatchTexts = (swatchEdit?.body.reply_markup as {
+      inline_keyboard: Array<Array<{ text: string }>>;
+    }).inline_keyboard.flat().map((b) => b.text);
+    expect(swatchTexts).toContain("✅👀");
   });
 
   it("enforces watchlistOnly on alerts and sends Filling Fast + Reopened alerts on watched shows", async () => {

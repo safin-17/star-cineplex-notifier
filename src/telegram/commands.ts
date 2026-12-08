@@ -20,7 +20,6 @@ import {
   formatMovieInfoMessage,
   formatMovieShowtimesMessage,
   formatNowShowingMessage,
-  formatSeatMapPreviewMessage,
   formatSeatsPickerMessage,
   formatStatusMessage,
   formatWatchlistMessage,
@@ -205,11 +204,12 @@ export async function handleTelegramUpdate(
 
     // Navigation tabs
     if (data === "nav:movies") {
-      const [settings, venues, movies, shows] = await Promise.all([
+      const [settings, venues, movies, shows, watches] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows()
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const view = formatNowShowingMessage({
@@ -236,11 +236,12 @@ export async function handleTelegramUpdate(
       const selectedDate = data.startsWith("week:day:")
         ? data.slice("week:day:".length).trim()
         : null;
-      const [settings, venues, movies, shows] = await Promise.all([
+      const [settings, venues, movies, shows, watches] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows()
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const view = formatWeekScheduleMessage({
@@ -387,11 +388,12 @@ export async function handleTelegramUpdate(
       const movieId = data
         .slice(isToggle ? "witog:".length : "minfo:".length)
         .trim();
-      const [settings, venues, movies, shows] = await Promise.all([
+      const [settings, venues, movies, shows, watches] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows()
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
       ]);
       const movie = movies.find((m) => m.id === movieId);
       if (!movie) {
@@ -433,11 +435,37 @@ export async function handleTelegramUpdate(
       return { handled: true, action: data };
     }
 
-    if (data.startsWith("smap:") || data.startsWith("swatch:")) {
-      const isToggleWatch = data.startsWith("swatch:");
-      const showId = data
-        .slice(isToggleWatch ? "swatch:".length : "smap:".length)
-        .trim();
+    if (data.startsWith("wswatch:")) {
+      const showId = data.slice("wswatch:".length).trim();
+      await storage.deleteShowWatch(chatId, showId);
+      const [settings, venues, movies, shows, watchedShows] = await Promise.all([
+        storage.getSettings(),
+        storage.getVenues(),
+        storage.getMovies(),
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
+      ]);
+      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const view = formatWatchlistMessage({
+        movies,
+        shows,
+        venues,
+        subscriber: sub,
+        watchedShows
+      });
+      await telegram.answerCallbackQuery(cb.id, "Stopped watching show");
+      await safeEditMessage(
+        telegram,
+        chatId,
+        messageId,
+        view.text,
+        view.inlineKeyboard
+      );
+      return { handled: true, action: data };
+    }
+
+    if (data.startsWith("swatch:")) {
+      const showId = data.slice("swatch:".length).trim();
       const [settings, venues, movies, shows, watches] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
@@ -448,57 +476,81 @@ export async function handleTelegramUpdate(
       const show = shows.find((s) => s.id === showId);
       if (!show) {
         await telegram.answerCallbackQuery(cb.id, "Showtime no longer listed");
-        return { handled: true, action: "smap:not_found" };
+        return { handled: true, action: "swatch:not_found" };
       }
       const movie = movies.find((m) => m.id === show.movieId);
       if (!movie) {
         await telegram.answerCallbackQuery(cb.id, "Movie not found");
-        return { handled: true, action: "smap:movie_not_found" };
+        return { handled: true, action: "swatch:movie_not_found" };
       }
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
-      let isWatching = watches.some((w) => w.showId === showId);
-      let cbNote: string | undefined;
+      const watchedSet = new Set(watches.map((w) => w.showId));
+      let cbNote: string;
 
-      if (isToggleWatch) {
-        if (isWatching) {
-          await storage.deleteShowWatch(chatId, showId);
-          isWatching = false;
-          cbNote = "Stopped watching show";
-        } else {
-          await storage.upsertShowWatch({
-            chatId,
-            showId,
-            lowSeatThreshold: 20,
-            lastAlertedState: show.availableSeats <= 0 ? "sold_out" : "",
-            createdAt: nowIso
-          });
-          isWatching = true;
-          cbNote = "Watching show for low seats & seat drops!";
+      if (watchedSet.has(showId)) {
+        await storage.deleteShowWatch(chatId, showId);
+        watchedSet.delete(showId);
+        cbNote = "Stopped watching show";
+      } else {
+        await storage.upsertShowWatch({
+          chatId,
+          showId,
+          lowSeatThreshold: 20,
+          lastAlertedState: show.availableSeats <= 0 ? "sold_out" : "",
+          createdAt: nowIso
+        });
+        watchedSet.add(showId);
+        cbNote = "Watching show for low seats & seat drops!";
+      }
+
+      const branchFilter =
+        sub.preferredBranchIds.length > 0
+          ? new Set(sub.preferredBranchIds)
+          : null;
+      const topShows = shows
+        .filter(
+          (s) =>
+            s.movieId === movie.id &&
+            s.isBookable &&
+            (!branchFilter || branchFilter.has(s.venueId))
+        )
+        .sort((a, b) => {
+          if (a.showDate !== b.showDate)
+            return a.showDate.localeCompare(b.showDate);
+          return a.showTime.localeCompare(b.showTime);
+        })
+        .slice(0, 10);
+
+      const seatRecsByShowId = new Map<string, SeatBlockOption[]>();
+      if (
+        topShows.length > 0 &&
+        typeof client.fetchShowAvailability === "function"
+      ) {
+        const avails = await Promise.all(
+          topShows.map((s) =>
+            client.fetchShowAvailability(s.id).catch(() => null)
+          )
+        );
+        for (let i = 0; i < topShows.length; i++) {
+          const avail = avails[i];
+          const s = topShows[i]!;
+          if (!avail) continue;
+          const rec = findBestMiddleSeats(avail, sub.preferredSeatCount);
+          if (rec.bestOptions.length > 0) {
+            seatRecsByShowId.set(s.id, rec.bestOptions);
+          }
         }
       }
 
-      const avail =
-        typeof client.fetchShowAvailability === "function"
-          ? await client.fetchShowAvailability(showId).catch(() => null)
-          : null;
-      if (!avail) {
-        await telegram.answerCallbackQuery(
-          cb.id,
-          cbNote ?? "Seat map temporarily unavailable"
-        );
-        return { handled: true, action: "smap:unavailable" };
-      }
-
-      const rec = findBestMiddleSeats(avail, sub.preferredSeatCount);
-      const venue = venues.find((v) => v.id === show.venueId);
-      const view = formatSeatMapPreviewMessage({
+      const view = formatMovieShowtimesMessage({
         movie,
-        show,
-        venue,
-        availability: avail,
-        bestOptions: rec.bestOptions,
-        seatCount: sub.preferredSeatCount,
-        isWatching
+        shows,
+        venues,
+        subscriber: sub,
+        preferredBranchIds: sub.preferredBranchIds,
+        preferredSeatCount: sub.preferredSeatCount,
+        seatRecsByShowId,
+        watchedShowIds: watchedSet
       });
       await telegram.answerCallbackQuery(cb.id, cbNote);
       await safeEditMessage(
@@ -561,11 +613,12 @@ export async function handleTelegramUpdate(
     }
 
     if (data === "nav:status") {
-      const [settings, venues, movies, shows] = await Promise.all([
+      const [settings, venues, movies, shows, watches] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows()
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const view = formatStatusMessage({
@@ -633,11 +686,12 @@ export async function handleTelegramUpdate(
         movieId = data.slice("movie:".length).trim();
       }
 
-      const [settings, venues, movies, shows] = await Promise.all([
+      const [settings, venues, movies, shows, watches] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows()
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
       ]);
       const movie = movies.find((m) => m.id === movieId);
       if (!movie) {
@@ -693,6 +747,7 @@ export async function handleTelegramUpdate(
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount,
         seatRecsByShowId,
+        watchedShowIds: new Set(watches.map((w) => w.showId)),
         selectedDate
       });
       await telegram.answerCallbackQuery(cb.id);
@@ -907,11 +962,12 @@ export async function handleTelegramUpdate(
     }
 
     case "/status": {
-      const [settings, venues, movies, shows] = await Promise.all([
+      const [settings, venues, movies, shows, watches] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows()
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const view = formatStatusMessage({
@@ -932,11 +988,12 @@ export async function handleTelegramUpdate(
     }
 
     case "/movies": {
-      const [settings, venues, movies, shows] = await Promise.all([
+      const [settings, venues, movies, shows, watches] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows()
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const view = formatNowShowingMessage({
@@ -957,11 +1014,12 @@ export async function handleTelegramUpdate(
 
     case "/week":
     case "/schedule": {
-      const [settings, venues, movies, shows] = await Promise.all([
+      const [settings, venues, movies, shows, watches] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows()
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const view = formatWeekScheduleMessage({
@@ -1028,11 +1086,12 @@ export async function handleTelegramUpdate(
         return { handled: true, action: "/search:empty" };
       }
 
-      const [settings, venues, movies, shows] = await Promise.all([
+      const [settings, venues, movies, shows, watches] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows()
+        storage.getShows(),
+        storage.getShowWatchesByChat(chatId)
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const matches = movies.filter(
@@ -1066,7 +1125,7 @@ export async function handleTelegramUpdate(
 
       const lines = [
         `🔎 <b>Search Results for "${escapeHtml(args.join(" "))}" (${matches.length})</b>`,
-        "<i>Tap any movie below for synopsis, trailer &amp; showtimes:</i>",
+        "<i>Tap any movie below for prices &amp; showtimes:</i>",
         ""
       ];
       const btns = matches.slice(0, 10).map((m) => ({
