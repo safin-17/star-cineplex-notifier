@@ -1,8 +1,11 @@
 import {
+  buildMovieUrl,
   buildShowBookingUrl,
+  formatAlertDateLabel,
   formatDateDdMm,
-  formatDhakaTimestamp,
-  formatTime12h
+  formatTime12h,
+  getDhakaDateString,
+  isShowCurrentlyBookable
 } from "./bookability.js";
 import {
   CONSECUTIVE_ERROR_ALERT_THRESHOLD,
@@ -133,6 +136,9 @@ export async function runMonitorCheck(
       await input.storage.deleteShows(diff.expiredShowIdsToPrune);
     }
 
+    const todayDhaka = getDhakaDateString(nowUtcMs, 0);
+    await input.storage.pruneExpiredDateAlerts(todayDhaka).catch(() => {});
+
     // Ensure owner chat is registered in subscribers if Telegram is configured
     const defaultChatId = input.telegram?.getDefaultChatId?.();
     if (defaultChatId) {
@@ -188,6 +194,149 @@ export async function runMonitorCheck(
       const avail = await input.client.fetchShowAvailability(showId);
       availCache.set(showId, avail);
       return avail;
+    }
+
+    // Priority Target Date Alerts (bypass weekend/watchlist/format/time/budget filters)
+    const targetAlertedShowIdsByChat = new Map<string, Set<string>>();
+    const activeDateAlerts = await input.storage.getActiveDateAlerts();
+    if (activeDateAlerts.length > 0 && input.telegram) {
+      const recipientsForDates: SubscriberRecord[] =
+        activeSubscribers.length > 0
+          ? activeSubscribers
+          : [
+              {
+                chatId: defaultChatId ?? "",
+                chatType: "private",
+                title: "Owner",
+                preferredBranchIds: settings.preferredBranchIds,
+                preferredSeatCount: settings.preferredSeatCount,
+                watchlistMovieIds: [],
+                watchlistOnly: false,
+                preferredFormat: "all",
+                preferredTimeSlot: "all",
+                weekendOnly: false,
+                maxPriceBdt: null,
+                notifyComingSoon: settings.notifyComingSoon,
+                notifyNewShowtime: settings.notifyNewShowtime,
+                notifyReopened: settings.notifyReopened,
+                isActive: true,
+                createdAt: startedAt,
+                updatedAt: startedAt
+              }
+            ];
+      const subByChat = new Map(recipientsForDates.map((s) => [s.chatId, s]));
+      const movieById = new Map(currMovies.map((m) => [m.id, m]));
+      const venueById = new Map(venues.map((v) => [v.id, v]));
+
+      for (const alert of activeDateAlerts) {
+        if (alert.targetDate < todayDhaka) continue;
+        if (telegramCallsMade >= maxTelegramCallsPerRun) break;
+        const sub = subByChat.get(alert.chatId);
+        if (!sub || !sub.isActive) continue;
+
+        const alreadyAlerted = new Set(alert.lastAlertedShowIds);
+        const branchSet =
+          sub.preferredBranchIds.length > 0
+            ? new Set(sub.preferredBranchIds)
+            : null;
+
+        const newTargetShows = currShows
+          .filter(
+            (s) =>
+              s.movieId === alert.movieId &&
+              s.showDate === alert.targetDate &&
+              isShowCurrentlyBookable(s, nowUtcMs) &&
+              (!branchSet || branchSet.has(s.venueId)) &&
+              !alreadyAlerted.has(s.id)
+          )
+          .sort((a, b) =>
+            a.showTime !== b.showTime
+              ? a.showTime.localeCompare(b.showTime)
+              : a.id.localeCompare(b.id)
+          );
+
+        if (newTargetShows.length === 0) continue;
+
+        const movie = movieById.get(alert.movieId) ?? {
+          id: alert.movieId,
+          slug: alert.movieId,
+          titleEn: alert.movieTitle,
+          titleBn: alert.movieTitle,
+          synopsisEn: "",
+          posterUrl: null,
+          trailerUrl: null,
+          releaseDate: alert.targetDate,
+          localReleaseDate: alert.targetDate,
+          bdReleaseMode: null,
+          releaseClassification: "Released",
+          language: "en",
+          certificate: "",
+          genres: [],
+          duration: 0,
+          firstSeenAt: startedAt,
+          lastSeenAt: startedAt,
+          wasEverBookable: true
+        };
+
+        const venuesSubset: Record<string, (typeof venues)[number]> = {};
+        for (const s of newTargetShows) {
+          const v = venueById.get(s.venueId);
+          if (v) venuesSubset[v.id] = v;
+        }
+
+        const dedupeKey = `date_alert:${alert.chatId}:${alert.movieId}:${alert.targetDate}:${newTargetShows.map((s) => s.id).sort().join(",")}`;
+        const targetEvent: DetectedEvent = {
+          dedupeKey,
+          eventType: "movie_bookable",
+          movie,
+          shows: newTargetShows,
+          venuesById: venuesSubset,
+          bookingUrl: buildShowBookingUrl(newTargetShows[0]!.id),
+          summary: `Target date ${alert.targetDate} open for ${movie.titleEn}: ${newTargetShows.length} show(s)`,
+          isWatchlistHit: sub.watchlistMovieIds.includes(alert.movieId),
+          targetDateHit: alert.targetDate
+        };
+
+        try {
+          telegramCallsMade++;
+          await input.telegram.sendDetectedEvent(targetEvent, sub.chatId);
+          notificationsSent++;
+
+          const mergedIds = Array.from(
+            new Set([...alert.lastAlertedShowIds, ...newTargetShows.map((s) => s.id)])
+          );
+          await input.storage.updateDateAlertShowIds(alert.id, mergedIds);
+
+          let chatSentSet = targetAlertedShowIdsByChat.get(sub.chatId);
+          if (!chatSentSet) {
+            chatSentSet = new Set<string>();
+            targetAlertedShowIdsByChat.set(sub.chatId, chatSentSet);
+          }
+          for (const s of newTargetShows) {
+            chatSentSet.add(s.id);
+          }
+
+          await input.storage.insertNotification({
+            dedupeKey,
+            eventType: "movie_bookable",
+            movieId: movie.id,
+            movieTitle: movie.titleEn,
+            venueIds: Array.from(new Set(newTargetShows.map((s) => s.venueId))),
+            showIds: newTargetShows.map((s) => s.id),
+            summary: targetEvent.summary,
+            bookingUrl: buildMovieUrl(movie.slug),
+            status: "sent",
+            errorMessage: null,
+            createdAt: startedAt
+          });
+        } catch (err) {
+          if (isPermanentChatError(err)) {
+            await input.storage
+              .updateSubscriber(sub.chatId, { isActive: false })
+              .catch(() => {});
+          }
+        }
+      }
     }
 
     for (const event of eventsToDispatch) {
@@ -246,8 +395,11 @@ export async function runMonitorCheck(
 
           let subShows = event.shows;
           if (event.shows.length > 0) {
-            subShows = event.shows.filter((s) =>
-              matchesSubscriberShowFilters(s, sub)
+            const alreadyTargetAlerted = targetAlertedShowIdsByChat.get(sub.chatId);
+            subShows = event.shows.filter(
+              (s) =>
+                matchesSubscriberShowFilters(s, sub) &&
+                (!alreadyTargetAlerted || !alreadyTargetAlerted.has(s.id))
             );
             if (subShows.length === 0) {
               continue;
@@ -385,12 +537,12 @@ export async function runMonitorCheck(
           const rec = avail ? findBestMiddleSeats(avail, seatCount) : null;
           const seatLine =
             rec && rec.bestOptions.length > 0
-              ? `\n🎯 Best ${seatCount} middle seats: <b>${escapeHtml(rec.bestOptions[0]!.labels.join(", "))}</b>`
+              ? `\n🎯 Best ${seatCount} seats: <b>${escapeHtml(rec.bestOptions[0]!.labels.join(", "))}</b>`
               : "";
           try {
             telegramCallsMade++;
             await input.telegram.sendSystemMessage(
-              `🔓 <b>SEATS FREED UP ON WATCHED SHOW!</b>\n<b>${escapeHtml(movieTitle)}</b>\n📍 ${escapeHtml(venueLabel)}\n📅 ${escapeHtml(formatDateDdMm(show.showDate))} · <b>${escapeHtml(formatTime12h(show.showTime))}</b> (${show.availableSeats} seats)${seatLine}\n\n<a href="${showUrl}">🎟 Book Now on Star Cineplex</a>`,
+              `🔓 <b>SEATS FREED UP</b>\n━━━━━━━━━━━━━━\n🎬 <b>${escapeHtml(movieTitle)}</b>\n━━━━━━━━━━━━━━\n🗓 <b>${escapeHtml(formatAlertDateLabel(show.showDate))}</b>\n<blockquote>📍 <b>${escapeHtml(venueLabel)}</b>\n🕒 <a href="${showUrl}">${escapeHtml(formatTime12h(show.showTime))}</a> (${show.availableSeats} seats)${seatLine}</blockquote>\n<i>Tap the time above to open its seat page</i>`,
               watch.chatId
             );
             notificationsSent++;
@@ -413,12 +565,12 @@ export async function runMonitorCheck(
           const rec = avail ? findBestMiddleSeats(avail, seatCount) : null;
           const seatLine =
             rec && rec.bestOptions.length > 0
-              ? `\n🎯 Best ${seatCount} middle seats: <b>${escapeHtml(rec.bestOptions[0]!.labels.join(", "))}</b>`
+              ? `\n🎯 Best ${seatCount} seats: <b>${escapeHtml(rec.bestOptions[0]!.labels.join(", "))}</b>`
               : "";
           try {
             telegramCallsMade++;
             await input.telegram.sendSystemMessage(
-              `🔥 <b>FILLING FAST! Only ${show.availableSeats} seats left!</b>\n<b>${escapeHtml(movieTitle)}</b>\n📍 ${escapeHtml(venueLabel)}\n📅 ${escapeHtml(formatDateDdMm(show.showDate))} · <b>${escapeHtml(formatTime12h(show.showTime))}</b>${seatLine}\n\n<a href="${showUrl}">🎟 Book Before It Sells Out</a>`,
+              `🔥 <b>FILLING FAST · ${show.availableSeats} seats left</b>\n━━━━━━━━━━━━━━\n🎬 <b>${escapeHtml(movieTitle)}</b>\n━━━━━━━━━━━━━━\n🗓 <b>${escapeHtml(formatAlertDateLabel(show.showDate))}</b>\n<blockquote>📍 <b>${escapeHtml(venueLabel)}</b>\n🕒 <a href="${showUrl}">${escapeHtml(formatTime12h(show.showTime))}</a> 🔥${seatLine}</blockquote>\n<i>Tap the time above to open its seat page</i>`,
               watch.chatId
             );
             notificationsSent++;

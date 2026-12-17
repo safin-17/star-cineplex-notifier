@@ -10,6 +10,12 @@ export interface TelegramNotifier {
   sendSystemMessage(htmlText: string, targetChatId?: string): Promise<void>;
 }
 
+export function getTelegramVisibleLength(html: string): number {
+  return html
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;|&lt;|&gt;|&quot;/g, "x").length;
+}
+
 export class TelegramApiError extends Error {
   constructor(
     public readonly statusCode: number,
@@ -181,7 +187,7 @@ export class TelegramClient implements TelegramNotifier {
   ): Promise<void> {
     const formatted = formatEventMessage(event);
     const chatId = targetChatId ?? this.chatId;
-    if (formatted.photoUrl && formatted.text.length <= 1024) {
+    if (formatted.photoUrl && getTelegramVisibleLength(formatted.text) <= 1024) {
       try {
         await this.sendPhoto(formatted.photoUrl, formatted.text, {
           chatId,

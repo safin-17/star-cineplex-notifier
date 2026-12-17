@@ -1,5 +1,6 @@
 import type {
   CheckRunRecord,
+  DateAlertRecord,
   FormatFilter,
   MonitorSettings,
   MovieRecord,
@@ -900,5 +901,142 @@ export class D1StorageAdapter implements StorageAdapter {
     for (const batch of chunkArray(stmts, 20)) {
       await this.db.batch(batch);
     }
+  }
+
+  private mapDateAlertRow(r: {
+    id: number;
+    chat_id: string;
+    movie_id: string;
+    movie_title: string;
+    target_date: string;
+    last_alerted_show_ids: string;
+    is_active: number;
+    created_at: string;
+  }): DateAlertRecord {
+    return {
+      id: r.id,
+      chatId: r.chat_id,
+      movieId: r.movie_id,
+      movieTitle: r.movie_title,
+      targetDate: r.target_date,
+      lastAlertedShowIds: parseJsonStringArray(r.last_alerted_show_ids),
+      isActive: r.is_active === 1,
+      createdAt: r.created_at
+    };
+  }
+
+  async getActiveDateAlerts(): Promise<DateAlertRecord[]> {
+    const { results } = await this.db
+      .prepare(
+        "SELECT id, chat_id, movie_id, movie_title, target_date, last_alerted_show_ids, is_active, created_at FROM date_alerts WHERE is_active = 1 ORDER BY target_date ASC, id ASC"
+      )
+      .all<{
+        id: number;
+        chat_id: string;
+        movie_id: string;
+        movie_title: string;
+        target_date: string;
+        last_alerted_show_ids: string;
+        is_active: number;
+        created_at: string;
+      }>();
+    return results.map((r) => this.mapDateAlertRow(r));
+  }
+
+  async getDateAlertsByChat(chatId: string): Promise<DateAlertRecord[]> {
+    const { results } = await this.db
+      .prepare(
+        "SELECT id, chat_id, movie_id, movie_title, target_date, last_alerted_show_ids, is_active, created_at FROM date_alerts WHERE chat_id = ? AND is_active = 1 ORDER BY target_date ASC, id ASC"
+      )
+      .bind(String(chatId))
+      .all<{
+        id: number;
+        chat_id: string;
+        movie_id: string;
+        movie_title: string;
+        target_date: string;
+        last_alerted_show_ids: string;
+        is_active: number;
+        created_at: string;
+      }>();
+    return results.map((r) => this.mapDateAlertRow(r));
+  }
+
+  async upsertDateAlert(
+    alert: Omit<DateAlertRecord, "id">
+  ): Promise<DateAlertRecord> {
+    await this.db
+      .prepare(
+        `INSERT INTO date_alerts (chat_id, movie_id, movie_title, target_date, last_alerted_show_ids, is_active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(chat_id, movie_id, target_date) DO UPDATE SET
+           movie_title = excluded.movie_title,
+           is_active = 1`
+      )
+      .bind(
+        String(alert.chatId),
+        alert.movieId,
+        alert.movieTitle,
+        alert.targetDate,
+        JSON.stringify(alert.lastAlertedShowIds),
+        alert.isActive ? 1 : 0,
+        alert.createdAt
+      )
+      .run();
+
+    const row = await this.db
+      .prepare(
+        "SELECT id, chat_id, movie_id, movie_title, target_date, last_alerted_show_ids, is_active, created_at FROM date_alerts WHERE chat_id = ? AND movie_id = ? AND target_date = ? LIMIT 1"
+      )
+      .bind(String(alert.chatId), alert.movieId, alert.targetDate)
+      .first<{
+        id: number;
+        chat_id: string;
+        movie_id: string;
+        movie_title: string;
+        target_date: string;
+        last_alerted_show_ids: string;
+        is_active: number;
+        created_at: string;
+      }>();
+
+    if (row) {
+      return this.mapDateAlertRow(row);
+    }
+    return { ...alert, id: 0 };
+  }
+
+  async updateDateAlertShowIds(id: number, showIds: string[]): Promise<void> {
+    await this.db
+      .prepare("UPDATE date_alerts SET last_alerted_show_ids = ? WHERE id = ?")
+      .bind(JSON.stringify(showIds), id)
+      .run();
+  }
+
+  async deleteDateAlert(chatId: string, id: number): Promise<void> {
+    await this.db
+      .prepare("DELETE FROM date_alerts WHERE chat_id = ? AND id = ?")
+      .bind(String(chatId), id)
+      .run();
+  }
+
+  async deleteDateAlertByMovieDate(
+    chatId: string,
+    movieId: string,
+    targetDate: string
+  ): Promise<void> {
+    await this.db
+      .prepare(
+        "DELETE FROM date_alerts WHERE chat_id = ? AND movie_id = ? AND target_date = ?"
+      )
+      .bind(String(chatId), movieId, targetDate)
+      .run();
+  }
+
+  async pruneExpiredDateAlerts(beforeDate: string): Promise<void> {
+    await this.db
+      .prepare("DELETE FROM date_alerts WHERE target_date < ?")
+      .bind(beforeDate)
+      .run();
   }
 }

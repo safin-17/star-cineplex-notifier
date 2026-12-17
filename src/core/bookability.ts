@@ -223,3 +223,81 @@ export function formatDhakaTimestamp(isoOrMs: string | number | null): string {
   const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
   return `${day}/${month}/${year} ${hour12}:${minute} ${suffix} BST`;
 }
+
+export function isFillingFast(
+  show: Pick<ShowRecord, "availableSeats" | "totalSeats">
+): boolean {
+  if (show.availableSeats <= 0) {
+    return false;
+  }
+  if (show.availableSeats <= 25) {
+    return true;
+  }
+  return (
+    show.totalSeats > 0 && show.availableSeats / show.totalSeats <= 0.25
+  );
+}
+
+export function formatAlertDateLabel(dateStr: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!m) return dateStr;
+  const weekday = new Date(
+    Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  ).getUTCDay();
+  return `${WEEKDAYS_SHORT[weekday] ?? "Day"} ${m[3]}/${m[2]}`;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
+}
+
+export function parseFlexibleDateInput(
+  token: string,
+  nowUtcMs: number
+): string | null {
+  const trimmed = token.trim();
+  const todayDhaka = getDhakaDateString(nowUtcMs, 0);
+  const currentYear = Number(todayDhaka.slice(0, 4));
+
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    if (!isValidCalendarDate(year, month, day)) return null;
+    return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+
+  const dmyYearMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(trimmed);
+  if (dmyYearMatch) {
+    const day = Number(dmyYearMatch[1]);
+    const month = Number(dmyYearMatch[2]);
+    const year = Number(dmyYearMatch[3]);
+    if (!isValidCalendarDate(year, month, day)) return null;
+    return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+
+  const dmyShortMatch = /^(\d{1,2})[/-](\d{1,2})$/.exec(trimmed);
+  if (dmyShortMatch) {
+    const day = Number(dmyShortMatch[1]);
+    const month = Number(dmyShortMatch[2]);
+    if (!isValidCalendarDate(currentYear, month, day)) return null;
+    const candidate = `${currentYear}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    if (candidate >= todayDhaka) {
+      return candidate;
+    }
+    const nextYear = currentYear + 1;
+    if (!isValidCalendarDate(nextYear, month, day)) return null;
+    return `${nextYear}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+
+  return null;
+}

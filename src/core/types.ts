@@ -167,6 +167,7 @@ export interface DetectedEvent {
   summary: string;
   seatRecommendations?: ShowSeatRecommendation[];
   isWatchlistHit?: boolean;
+  targetDateHit?: string;
 }
 
 export interface NotificationRecord {
@@ -242,6 +243,17 @@ export interface ShowWatchRecord {
   showId: string;
   lowSeatThreshold: number;
   lastAlertedState: "" | "low_seats" | "sold_out" | "reopened";
+  createdAt: string;
+}
+
+export interface DateAlertRecord {
+  id: number;
+  chatId: string;
+  movieId: string;
+  movieTitle: string;
+  targetDate: string;
+  lastAlertedShowIds: string[];
+  isActive: boolean;
   createdAt: string;
 }
 
