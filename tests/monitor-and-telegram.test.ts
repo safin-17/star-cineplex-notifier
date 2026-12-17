@@ -250,8 +250,9 @@ describe("monitor lifecycle & telegram integration", () => {
     expect(formatted.text).toContain("BOOKING OPEN");
     expect(formatted.text).toContain("<blockquote>");
     expect(formatted.text).toContain(
-      '<a href="https://starcineplex.com/shows/show-99/seats">7:30 PM</a>'
+      '🟢 <a href="https://starcineplex.com/shows/show-99/seats">7:30 PM</a> · 95/100'
     );
+    expect(formatted.text).not.toContain("🎯");
     expect(formatted.photoUrl).toBe("https://cdn.kichole.com/p.jpg");
     expect(formatted.inlineKeyboard[0]?.[0]?.url).toBe(
       "https://starcineplex.com/shows/show-99/seats"

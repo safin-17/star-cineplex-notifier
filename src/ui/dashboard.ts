@@ -679,23 +679,30 @@ export function renderDashboardHtml(): string {
               shows: state.movieFilterDate === "all" ? b.shows : b.shows.filter((s) => s.showDate === state.movieFilterDate)
             })).filter((b) => b.shows.length > 0);
 
+            const seatMeta = (s) => {
+              if (!s.isBookable || s.availableSeats <= 0) return { icon: "🔴", label: "Sold out" };
+              const tot = s.totalSeats || 0;
+              const lbl = tot > 0 ? (s.availableSeats + "/" + tot) : (s.availableSeats + " left");
+              if (s.availableSeats <= 25 || (tot > 0 && s.availableSeats / tot <= 0.25)) return { icon: "🔥", label: lbl };
+              if (tot > 0 && s.availableSeats / tot <= 0.5) return { icon: "🟡", label: lbl };
+              return { icon: "🟢", label: lbl };
+            };
+
             const branchHtml = branches.map((b) =>
               '<div class="branch-block">' +
                 '<div class="branch-name">' + esc(b.shortCode) + ' · ' + esc(b.venueName) + '</div>' +
                 '<div class="slot-grid">' +
-                  b.shows.map((s) =>
-                    '<div style="display:inline-flex;align-items:center;gap:4px;">' +
-                      '<a class="slot-chip ' + (s.isBookable ? '' : 'slot-closed') + '" href="' + esc(s.bookingUrl) + '" target="_blank" rel="noopener">' +
-                        '<span class="tabular">' + esc(fmtDdMm(s.showDate)) + ' · ' + esc(s.time12h) + '</span>' +
-                        (s.format !== "2D" ? '<span class="pill pill-brand" style="padding:1px 6px;font-size:10px;">' + esc(s.format) + '</span>' : '') +
-                        '<span class="slot-seats tabular">' + (s.isBookable ? esc(s.availableSeats) + ' seats' : 'Closed') + '</span>' +
-                      '</a>' +
-                      (s.isBookable ? '<button class="btn btn-sm" style="padding:4px 7px;" title="Find best middle seats" data-best-seats="' + esc(s.id) + '">🎯</button>' : '') +
-                    '</div>'
-                  ).join("") +
+                  b.shows.map((s) => {
+                    const sm = seatMeta(s);
+                    return '<a class="slot-chip ' + (s.isBookable ? '' : 'slot-closed') + '" href="' + esc(s.bookingUrl) + '" target="_blank" rel="noopener">' +
+                      '<span class="tabular">' + sm.icon + ' ' + esc(fmtDdMm(s.showDate)) + ' · ' + esc(s.time12h) + '</span>' +
+                      (s.format !== "2D" ? '<span class="pill pill-brand" style="padding:1px 6px;font-size:10px;">' + esc(s.format) + '</span>' : '') +
+                      '<span class="slot-seats tabular">' + esc(sm.label) + '</span>' +
+                    '</a>';
+                  }).join("") +
                 '</div>' +
               '</div>'
-            ).join("") + '<div id="seat-preview-' + esc(m.id) + '" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>';
+            ).join("");
 
             return '<div class="movie-card">' +
               (m.posterUrl ? '<img class="movie-poster" src="' + esc(m.posterUrl) + '" alt="" loading="lazy" />' : '<div class="movie-poster"></div>') +
@@ -795,12 +802,6 @@ export function renderDashboardHtml(): string {
               '<div><strong>Check Interval</strong><div style="font-size:12px;color:var(--dim);">1m (Turbo) is the fastest interval on Cloudflare Workers Free</div></div>' +
               '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
                 [1, 2, 3, 5, 10].map((m) => '<button class="btn btn-sm ' + (draft.intervalMinutes === m ? "btn-primary" : "") + '" data-interval="' + m + '">' + (m === 1 ? "1m (Turbo)" : m + "m") + '</button>').join("") +
-              '</div>' +
-            '</div>' +
-            '<div class="switch-row">' +
-              '<div><strong>Preferred Middle Seats</strong><div style="font-size:12px;color:var(--dim);">Side-by-side center seats recommended in alerts</div></div>' +
-              '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-                [1, 2, 3, 4, 5, 6].map((c) => '<button class="btn btn-sm ' + ((draft.preferredSeatCount || 2) === c ? "btn-primary" : "") + '" data-seat-count="' + c + '">' + c + '</button>').join("") +
               '</div>' +
             '</div>' +
             '<div style="margin-top:12px;"><button class="btn btn-sm" id="btn-test-tg">Send Test Telegram Alert</button></div>' +
@@ -910,34 +911,6 @@ export function renderDashboardHtml(): string {
 
       document.querySelectorAll("[data-interval]").forEach((btn) => {
         btn.onclick = () => { state.draftSettings.intervalMinutes = Number(btn.dataset.interval); render(); };
-      });
-
-      document.querySelectorAll("[data-seat-count]").forEach((btn) => {
-        btn.onclick = () => { state.draftSettings.preferredSeatCount = Number(btn.dataset.seatCount); render(); };
-      });
-
-      document.querySelectorAll("[data-best-seats]").forEach((btn) => {
-        btn.onclick = async () => {
-          const showId = btn.dataset.bestSeats;
-          const card = btn.closest(".movie-card");
-          const preview = card ? card.querySelector("[id^='seat-preview-']") : null;
-          try {
-            btn.disabled = true;
-            const res = await apiFetch("/api/shows/" + encodeURIComponent(showId) + "/best-seats");
-            btn.disabled = false;
-            if (!res.bestOptions || res.bestOptions.length === 0) {
-              if (preview) preview.textContent = "No contiguous middle seats found for " + res.seatCount + " seats.";
-              return;
-            }
-            const opts = res.bestOptions.map((o) => o.labels.join(", ") + " (" + o.category + ")").join(" · alt: ");
-            if (preview) {
-              preview.innerHTML = '🎯 <strong>Best ' + esc(res.seatCount) + ' Middle Seats:</strong> <span style="color:var(--emerald);">' + esc(opts) + '</span> · <a style="text-decoration:underline;" href="' + esc(res.bookingUrl) + '" target="_blank" rel="noopener">Open Seat Map ↗</a>';
-            }
-          } catch (e) {
-            btn.disabled = false;
-            showToast("Seat lookup failed: " + e.message);
-          }
-        };
       });
 
       document.querySelectorAll("[data-pref]").forEach((btn) => {

@@ -262,7 +262,9 @@ describe("7-day weekly schedule browser", () => {
     expect(wmovUrls).toContain("https://starcineplex.com/shows/s-sks-dec05/seats");
     expect(wmovUrls).not.toContain("https://starcineplex.com/shows/s-sks-dec06/seats");
     expect(wmovUrls).not.toContain("https://starcineplex.com/shows/s-bsc-dec05/seats");
-    expect(String(wmovEdit?.body.text)).toContain("G09, G10");
+    expect(String(wmovEdit?.body.text)).toContain("🟢");
+    expect(String(wmovEdit?.body.text)).toContain("60/100");
+    expect(String(wmovEdit?.body.text)).not.toContain("🎯");
 
     // 4. Tap unpublished day week:day:2026-12-09 -> clear explanation + 7 day tabs remain
     sentPayloads.length = 0;

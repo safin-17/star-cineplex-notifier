@@ -104,8 +104,10 @@ describe("multi-user & Telegram group support", () => {
 
     const user2002 = await storage.getSubscriber("2002");
     expect(user2002?.preferredBranchIds).toEqual(["v-sks"]);
-    expect(user2002?.preferredSeatCount).toBe(4);
     expect(sentPayloads.every((p) => String(p.body.chat_id) === "2002")).toBe(true);
+    expect(String(sentPayloads.at(-1)?.body.text)).toContain(
+      "Seat recommendations have been removed"
+    );
     // Owner's global settings untouched
     expect((await storage.getSettings()).preferredBranchIds).toEqual([]);
 
@@ -283,7 +285,7 @@ describe("multi-user & Telegram group support", () => {
       fetchShowAvailability: fetchAvailMock
     } as unknown as KicholeClient;
 
-    const delivered: Array<{ chatId: string; seatCount?: number; showCount: number }> = [];
+    const delivered: Array<{ chatId: string; showCount: number }> = [];
     const telegram = {
       getDefaultChatId: () => "1001",
       sendDetectedEvent: vi.fn(async (ev, targetChatId) => {
@@ -292,7 +294,6 @@ describe("multi-user & Telegram group support", () => {
         }
         delivered.push({
           chatId: String(targetChatId),
-          seatCount: ev.seatRecommendations?.[0]?.seatCount,
           showCount: ev.shows.length
         });
       }),
@@ -335,10 +336,10 @@ describe("multi-user & Telegram group support", () => {
       nowUtcMs: NOW_UTC + 6 * 60_000
     });
 
-    expect(delivered).toEqual([{ chatId: "1001", seatCount: 2, showCount: 1 }]);
+    expect(delivered).toEqual([{ chatId: "1001", showCount: 1 }]);
     expect((await storage.getSubscriber("-100999"))?.isActive).toBe(false);
-    // Availability fetched only once and cached across subscribers
-    expect(fetchAvailMock).toHaveBeenCalledTimes(1);
+    // Seat recommendations removed: no extra availability lookups made during alerts
+    expect(client.fetchShowAvailability).toHaveBeenCalledTimes(0);
   });
 
   it("renders inline tabs on /movies and drills down into branch-filtered showtimes with middle seats", async () => {
@@ -501,7 +502,9 @@ describe("multi-user & Telegram group support", () => {
     const editText = String(editCall?.body.text ?? "");
     expect(editText).toContain("SKS");
     expect(editText).not.toContain("BSC");
-    expect(editText).toContain("G09, G10");
+    expect(editText).toContain("🟡");
+    expect(editText).toContain("50/100");
+    expect(editText).not.toContain("🎯");
 
     const editMarkup = editCall?.body.reply_markup as {
       inline_keyboard: Array<Array<{ url?: string }>>;
@@ -510,7 +513,7 @@ describe("multi-user & Telegram group support", () => {
     expect(urls).toContain("https://starcineplex.com/shows/s-sks-1/seats");
     expect(urls).not.toContain("https://starcineplex.com/shows/s-bsc-1/seats");
 
-    // Tap seats:set:4 -> updates subscriber seat count to 4
+    // Legacy seats:set:4 callback replies cleanly without changing seat count
     await handleTelegramUpdate({
       update: {
         callback_query: {
@@ -528,6 +531,6 @@ describe("multi-user & Telegram group support", () => {
       client,
       authorizedChatId: "1001"
     });
-    expect((await storage.getSubscriber("-100555"))?.preferredSeatCount).toBe(4);
+    expect(client.fetchShowAvailability).toHaveBeenCalledTimes(0);
   });
 });

@@ -224,18 +224,114 @@ export function formatDhakaTimestamp(isoOrMs: string | number | null): string {
   return `${day}/${month}/${year} ${hour12}:${minute} ${suffix} BST`;
 }
 
+export type SeatIntensity = "plenty" | "filling" | "low" | "sold_out";
+
+export function getSeatIntensity(
+  show: Pick<ShowRecord, "availableSeats" | "totalSeats">
+): SeatIntensity {
+  if (show.availableSeats <= 0) {
+    return "sold_out";
+  }
+  if (
+    show.availableSeats <= 25 ||
+    (show.totalSeats > 0 && show.availableSeats / show.totalSeats <= 0.25)
+  ) {
+    return "low";
+  }
+  if (show.totalSeats > 0 && show.availableSeats / show.totalSeats <= 0.5) {
+    return "filling";
+  }
+  return "plenty";
+}
+
+export function getSeatIntensityIcon(intensity: SeatIntensity): string {
+  switch (intensity) {
+    case "plenty":
+      return "🟢";
+    case "filling":
+      return "🟡";
+    case "low":
+      return "🔥";
+    case "sold_out":
+      return "🔴";
+  }
+}
+
+export function formatSeatCountLabel(
+  show: Pick<ShowRecord, "availableSeats" | "totalSeats">
+): string {
+  if (show.availableSeats <= 0) {
+    return "Sold out";
+  }
+  if (show.totalSeats > 0) {
+    return `${show.availableSeats}/${show.totalSeats}`;
+  }
+  return `${show.availableSeats} left`;
+}
+
+export function formatIntensitySummary(
+  shows: Array<Pick<ShowRecord, "availableSeats" | "totalSeats">>
+): string {
+  const counts: Record<SeatIntensity, number> = {
+    plenty: 0,
+    filling: 0,
+    low: 0,
+    sold_out: 0
+  };
+  for (const s of shows) {
+    counts[getSeatIntensity(s)]++;
+  }
+  const parts: string[] = [];
+  if (counts.plenty > 0) parts.push(`🟢 ${counts.plenty}`);
+  if (counts.filling > 0) parts.push(`🟡 ${counts.filling}`);
+  if (counts.low > 0) parts.push(`🔥 ${counts.low}`);
+  if (counts.sold_out > 0) parts.push(`🔴 ${counts.sold_out}`);
+  return parts.join(" · ");
+}
+
 export function isFillingFast(
   show: Pick<ShowRecord, "availableSeats" | "totalSeats">
 ): boolean {
-  if (show.availableSeats <= 0) {
+  return getSeatIntensity(show) === "low";
+}
+
+export function isShowUpcomingOnline(
+  show: Pick<
+    ShowRecord,
+    | "status"
+    | "salesChannel"
+    | "onlineSeats"
+    | "showDate"
+    | "showTime"
+    | "cutoffMinutes"
+  >,
+  nowUtcMs: number
+): boolean {
+  const statusNorm = show.status.trim().toLowerCase();
+  if (!BOOKABLE_STATUSES.has(statusNorm)) {
     return false;
   }
-  if (show.availableSeats <= 25) {
-    return true;
+
+  const channelNorm = show.salesChannel.trim().toLowerCase();
+  if (!ONLINE_SALES_CHANNELS.has(channelNorm)) {
+    return false;
   }
-  return (
-    show.totalSeats > 0 && show.availableSeats / show.totalSeats <= 0.25
-  );
+
+  if (show.onlineSeats <= 0) {
+    return false;
+  }
+
+  const showStartUtcMs = parseDhakaDateTimeToUtcMs(show.showDate, show.showTime);
+  if (showStartUtcMs === null) {
+    return false;
+  }
+
+  const cutoffMin =
+    Number.isFinite(show.cutoffMinutes) && show.cutoffMinutes > 0
+      ? show.cutoffMinutes
+      : DEFAULT_CUTOFF_MINUTES;
+
+  return nowUtcMs < showStartUtcMs - cutoffMin * 60_000;
 }
 
 export function formatAlertDateLabel(dateStr: string): string {

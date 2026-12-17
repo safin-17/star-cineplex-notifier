@@ -4,16 +4,15 @@ import {
   formatTime12h,
   getDhakaDateString,
   isShowCurrentlyBookable,
+  isShowUpcomingOnline,
   parseFlexibleDateInput
 } from "../core/bookability.js";
 import { matchesSubscriberShowFilters } from "../core/filters.js";
 import type { KicholeClient } from "../core/kichole.js";
 import { runMonitorCheck } from "../core/monitor.js";
-import { findBestMiddleSeats } from "../core/seats.js";
 import type {
   FormatFilter,
   MonitorSettings,
-  SeatBlockOption,
   SubscriberRecord,
   TimeSlotFilter
 } from "../core/types.js";
@@ -31,7 +30,6 @@ import {
   formatMovieInfoMessage,
   formatMovieShowtimesMessage,
   formatNowShowingMessage,
-  formatSeatsPickerMessage,
   formatSettingsHubMessage,
   formatShowWatchPickerMessage,
   formatStatusMessage,
@@ -237,7 +235,7 @@ export async function handleTelegramUpdate(
 
       await telegram
         .sendMessage(
-          `🍿 <b>Star Cineplex Notifier added to ${escapeHtml(chatLabel(m.chat))}!</b>\n\nI will alert this group when Star Cineplex tickets open.\nTap the tabs below to browse movies, filter branches, or set middle-seat count:`,
+          `🍿 <b>Star Cineplex Notifier added to ${escapeHtml(chatLabel(m.chat))}!</b>\n\nI will alert this group when Star Cineplex tickets open.\nTap the tabs below to browse movies or filter branches:`,
           { chatId, inlineKeyboard: buildQuickNavRows() }
         )
         .catch(() => {});
@@ -839,19 +837,12 @@ export async function handleTelegramUpdate(
       return { handled: true, action: "nav:branches" };
     }
 
-    if (data === "nav:seats") {
-      const settings = await storage.getSettings();
-      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
-      const view = formatSeatsPickerMessage(sub.preferredSeatCount);
-      await telegram.answerCallbackQuery(cb.id);
-      await safeEditMessage(
-        telegram,
-        chatId,
-        messageId,
-        view.text,
-        view.inlineKeyboard
+    if (data === "nav:seats" || data.startsWith("seats:set:")) {
+      await telegram.answerCallbackQuery(
+        cb.id,
+        "Seat recommendations removed — every show now shows live seat counts."
       );
-      return { handled: true, action: "nav:seats" };
+      return { handled: true, action: data };
     }
 
     if (data === "nav:status") {
@@ -885,36 +876,6 @@ export async function handleTelegramUpdate(
       return { handled: true, action: "nav:status" };
     }
 
-    if (data.startsWith("seats:set:")) {
-      const count = Number(data.slice("seats:set:".length));
-      if (!Number.isInteger(count) || count < 1 || count > 6) {
-        await telegram.answerCallbackQuery(cb.id, "Invalid seat count");
-        return { handled: true, action: "seats:invalid" };
-      }
-      const settings = await storage.getSettings();
-      await ensureSubscriber(storage, chat, settings, nowIso);
-      await storage.updateSubscriber(chatId, {
-        preferredSeatCount: count,
-        updatedAt: nowIso
-      });
-      if (chatId === String(authorizedChatId)) {
-        await storage.updateSettings({ preferredSeatCount: count });
-      }
-      const view = formatSeatsPickerMessage(count);
-      await telegram.answerCallbackQuery(
-        cb.id,
-        `Updated to ${count} middle seat${count === 1 ? "" : "s"}`
-      );
-      await safeEditMessage(
-        telegram,
-        chatId,
-        messageId,
-        view.text,
-        view.inlineKeyboard
-      );
-      return { handled: true, action: `seats:set:${count}` };
-    }
-
     if (data.startsWith("movie:") || data.startsWith("wmov:")) {
       let selectedDate: string | null = null;
       let movieId = "";
@@ -945,7 +906,7 @@ export async function handleTelegramUpdate(
         .filter(
           (s) =>
             s.movieId === movie.id &&
-            isShowCurrentlyBookable(s, nowUtcMs) &&
+            isShowUpcomingOnline(s, nowUtcMs) &&
             matchesSubscriberShowFilters(s, sub)
         )
         .sort((a, b) => {
@@ -962,39 +923,12 @@ export async function handleTelegramUpdate(
           ? selectedDate
           : (availableDates[0] ?? null);
 
-      const topShows = activeDate
-        ? matchingShows.filter((s) => s.showDate === activeDate).slice(0, 10)
-        : [];
-
-      const seatRecsByShowId = new Map<string, SeatBlockOption[]>();
-      if (
-        topShows.length > 0 &&
-        typeof client.fetchShowAvailability === "function"
-      ) {
-        const avails = await Promise.all(
-          topShows.map((s) =>
-            client.fetchShowAvailability(s.id).catch(() => null)
-          )
-        );
-        for (let i = 0; i < topShows.length; i++) {
-          const avail = avails[i];
-          const show = topShows[i]!;
-          if (!avail) continue;
-          const rec = findBestMiddleSeats(avail, sub.preferredSeatCount);
-          if (rec.bestOptions.length > 0) {
-            seatRecsByShowId.set(show.id, rec.bestOptions);
-          }
-        }
-      }
-
       const view = formatMovieShowtimesMessage({
         movie,
         shows,
         venues,
         subscriber: sub,
         preferredBranchIds: sub.preferredBranchIds,
-        preferredSeatCount: sub.preferredSeatCount,
-        seatRecsByShowId,
         selectedDate: activeDate,
         nowUtcMs
       });
@@ -1182,7 +1116,7 @@ export async function handleTelegramUpdate(
         updatedAt: nowIso
       });
       await telegram.sendMessage(
-        `✅ <b>Subscribed to Star Cineplex Ticket Alerts!</b>\n\n• Preferred seats: <b>${sub.preferredSeatCount} side-by-side middle</b>\n• Tap any tab below to browse movies, filter branches, or change seats:\n\n${formatHelpMessage(isOwner)}`,
+        `✅ <b>Subscribed to Star Cineplex Ticket Alerts!</b>\n\nTap any tab below to browse movies or filter branches:\n\n${formatHelpMessage(isOwner)}`,
         { chatId, inlineKeyboard: buildQuickNavRows() }
       );
       return { handled: true, action: "/start" };
@@ -1662,40 +1596,11 @@ export async function handleTelegramUpdate(
 
     case "/seats":
     case "/seatcount": {
-      const settings = await storage.getSettings();
-      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
-
-      if (args.length === 0) {
-        const view = formatSeatsPickerMessage(sub.preferredSeatCount);
-        await telegram.sendMessage(view.text, {
-          chatId,
-          inlineKeyboard: view.inlineKeyboard
-        });
-        return { handled: true, action: "/seats" };
-      }
-
-      const count = Number(args[0]);
-      if (!Number.isInteger(count) || count < 1 || count > 6) {
-        const view = formatSeatsPickerMessage(sub.preferredSeatCount);
-        await telegram.sendMessage(view.text, {
-          chatId,
-          inlineKeyboard: view.inlineKeyboard
-        });
-        return { handled: true, action: "/seats:invalid" };
-      }
-      await storage.updateSubscriber(chatId, {
-        preferredSeatCount: count,
-        updatedAt: nowIso
-      });
-      if (chatId === String(authorizedChatId)) {
-        await storage.updateSettings({ preferredSeatCount: count });
-      }
-      const view = formatSeatsPickerMessage(count);
-      await telegram.sendMessage(view.text, {
-        chatId,
-        inlineKeyboard: view.inlineKeyboard
-      });
-      return { handled: true, action: `/seats:${count}` };
+      await telegram.sendMessage(
+        "Seat recommendations have been removed. Every show now displays live seat counts and intensity icons (🟢 plenty · 🟡 filling · 🔥 low · 🔴 sold out).",
+        { chatId, inlineKeyboard: buildQuickNavRows() }
+      );
+      return { handled: true, action: "/seats" };
     }
 
     // Owner-only admin commands
@@ -1807,7 +1712,7 @@ export async function handleTelegramUpdate(
             ? "All"
             : `${s.preferredBranchIds.length} branch(es)`;
         lines.push(
-          `• <b>${escapeHtml(s.title || s.chatId)}</b> (${escapeHtml(s.chatType)}) — ${branchInfo}, ${s.preferredSeatCount} seats`
+          `• <b>${escapeHtml(s.title || s.chatId)}</b> (${escapeHtml(s.chatType)}) — ${branchInfo}`
         );
       }
       await telegram.sendMessage(lines.join("\n"), {

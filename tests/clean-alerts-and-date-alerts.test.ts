@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   formatAlertDateLabel,
+  formatIntensitySummary,
+  formatSeatCountLabel,
+  getSeatIntensity,
+  getSeatIntensityIcon,
   isFillingFast,
   parseFlexibleDateInput
 } from "../src/core/bookability.js";
@@ -18,7 +22,12 @@ import {
   TelegramClient
 } from "../src/telegram/client.js";
 import { handleTelegramUpdate } from "../src/telegram/commands.js";
-import { formatEventMessage } from "../src/telegram/formatter.js";
+import {
+  formatEventMessage,
+  formatMovieShowtimesMessage,
+  formatSettingsHubMessage,
+  formatShowWatchPickerMessage
+} from "../src/telegram/formatter.js";
 
 const NOW_UTC = Date.UTC(2026, 11, 17, 9, 0, 0); // 2026-12-17 15:00 BST
 const NOW_ISO = new Date(NOW_UTC).toISOString();
@@ -136,9 +145,10 @@ describe("clean reference alerts & target date alerts", () => {
     expect(formatted.text).toContain("<blockquote>");
     expect(formatted.text).toContain("📍 <b>Bashundhara City, Panthapath</b>");
     expect(formatted.text).toContain(
-      '<a href="https://starcineplex.com/shows/show-0/seats">10:00 AM</a> 🔥'
+      '🔥 <a href="https://starcineplex.com/shows/show-0/seats">10:00 AM</a> · 12/200'
     );
-    expect(formatted.text).toContain("🔥 filling fast");
+    expect(formatted.text).toContain("🟢 plenty · 🟡 filling · 🔥 low · 🔴 sold out");
+    expect(formatted.text).not.toContain("🎯");
     expect(formatted.inlineKeyboard).toHaveLength(1);
     expect(formatted.inlineKeyboard[0]).toHaveLength(2);
     expect(isFillingFast(shows[0]!)).toBe(true);
@@ -369,5 +379,143 @@ describe("clean reference alerts & target date alerts", () => {
       nowUtcMs: NOW_UTC
     });
     expect(await storage.getDateAlertsByChat("-100564")).toHaveLength(0);
+  });
+
+  it("displays 4-tier seat intensity icons, seat counts, sold-out upcoming shows, and removes 🎯 everywhere", () => {
+    const plentyShow = makeShow({ id: "s-plenty", showTime: "10:30", availableSeats: 180, totalSeats: 200 });
+    const fillingShow = makeShow({ id: "s-filling", showTime: "13:30", availableSeats: 80, totalSeats: 200 });
+    const lowShow = makeShow({ id: "s-low", showTime: "16:30", availableSeats: 18, totalSeats: 200 });
+    const soldOutShow = makeShow({
+      id: "s-sold",
+      showTime: "19:30",
+      availableSeats: 0,
+      totalSeats: 200,
+      isBookable: false
+    });
+    // Past show on Dec 17 11:00 AM (before NOW_UTC 15:00 BST) must still be excluded
+    const pastSoldOut = makeShow({
+      id: "s-past",
+      showDate: "2026-12-17",
+      showTime: "11:00",
+      availableSeats: 0,
+      totalSeats: 200,
+      isBookable: false
+    });
+
+    expect(getSeatIntensity(plentyShow)).toBe("plenty");
+    expect(getSeatIntensityIcon("plenty")).toBe("🟢");
+    expect(formatSeatCountLabel(plentyShow)).toBe("180/200");
+
+    expect(getSeatIntensity(fillingShow)).toBe("filling");
+    expect(getSeatIntensityIcon("filling")).toBe("🟡");
+    expect(formatSeatCountLabel(fillingShow)).toBe("80/200");
+
+    expect(getSeatIntensity(lowShow)).toBe("low");
+    expect(getSeatIntensityIcon("low")).toBe("🔥");
+    expect(formatSeatCountLabel(lowShow)).toBe("18/200");
+
+    expect(getSeatIntensity(soldOutShow)).toBe("sold_out");
+    expect(getSeatIntensityIcon("sold_out")).toBe("🔴");
+    expect(formatSeatCountLabel(soldOutShow)).toBe("Sold out");
+
+    expect(
+      formatIntensitySummary([plentyShow, fillingShow, lowShow, soldOutShow])
+    ).toBe("🟢 1 · 🟡 1 · 🔥 1 · 🔴 1");
+
+    const view = formatMovieShowtimesMessage({
+      movie: doomsdayMovie,
+      shows: [plentyShow, fillingShow, lowShow, soldOutShow, pastSoldOut],
+      venues,
+      preferredBranchIds: [],
+      selectedDate: "2026-12-24",
+      nowUtcMs: NOW_UTC
+    });
+    expect(view.text).toContain("📊 🟢 1 · 🟡 1 · 🔥 1 · 🔴 1");
+    expect(view.text).toContain("🟢 <a href=\"https://starcineplex.com/shows/s-plenty/seats\">10:30 AM</a> 3D · 180/200");
+    expect(view.text).toContain("🟡 <a href=\"https://starcineplex.com/shows/s-filling/seats\">1:30 PM</a> 3D · 80/200");
+    expect(view.text).toContain("🔥 <a href=\"https://starcineplex.com/shows/s-low/seats\">4:30 PM</a> 3D · 18/200");
+    expect(view.text).toContain("🔴 <a href=\"https://starcineplex.com/shows/s-sold/seats\">7:30 PM</a> 3D · Sold out");
+    expect(view.text).not.toContain("11:00 AM");
+    expect(view.text).not.toContain("🎯");
+
+    // Quick-book URL buttons only include the 3 bookable shows (not sold-out)
+    const urlButtons = view.inlineKeyboard.flat().filter((b) => Boolean(b.url));
+    expect(urlButtons).toHaveLength(3);
+    expect(urlButtons.some((b) => b.url?.includes("s-sold"))).toBe(false);
+
+    // Watch picker includes sold-out show with 🔴 and Sold out so user can watch for seat drops
+    const watchPicker = formatShowWatchPickerMessage({
+      movie: doomsdayMovie,
+      shows: [lowShow, soldOutShow],
+      venues,
+      subscriber: {
+        chatId: "1001",
+        chatType: "private",
+        title: "Owner",
+        preferredBranchIds: [],
+        preferredSeatCount: 2,
+        watchlistMovieIds: [],
+        watchlistOnly: false,
+        preferredFormat: "all",
+        preferredTimeSlot: "all",
+        weekendOnly: false,
+        maxPriceBdt: null,
+        notifyComingSoon: true,
+        notifyNewShowtime: true,
+        notifyReopened: true,
+        isActive: true,
+        createdAt: NOW_ISO,
+        updatedAt: NOW_ISO
+      },
+      selectedDate: "2026-12-24",
+      watchedShowIds: new Set(),
+      nowUtcMs: NOW_UTC
+    });
+    const wpTexts = watchPicker.inlineKeyboard.flat().map((b) => b.text);
+    expect(wpTexts.some((t) => t.includes("🔴") && t.includes("Sold out"))).toBe(true);
+
+    // Settings hub has no Middle Seats button or 🎯
+    const settingsHub = formatSettingsHubMessage({
+      subscriber: {
+        chatId: "1001",
+        chatType: "private",
+        title: "Owner",
+        preferredBranchIds: [],
+        preferredSeatCount: 2,
+        watchlistMovieIds: [],
+        watchlistOnly: false,
+        preferredFormat: "all",
+        preferredTimeSlot: "all",
+        weekendOnly: false,
+        maxPriceBdt: null,
+        notifyComingSoon: true,
+        notifyNewShowtime: true,
+        notifyReopened: true,
+        isActive: true,
+        createdAt: NOW_ISO,
+        updatedAt: NOW_ISO
+      },
+      venues,
+      settings: {
+        enabled: true,
+        intervalMinutes: 1,
+        preferredBranchIds: [],
+        preferredSeatCount: 2,
+        notifyComingSoon: true,
+        notifyNewShowtime: true,
+        notifyReopened: true,
+        isSeeded: true,
+        lastSuccessfulCheckAt: NOW_ISO,
+        lastDetectedUpdateAt: null,
+        lastVenuesSyncAt: NOW_ISO,
+        visibilityHorizonDays: 2,
+        consecutiveErrors: 0
+      },
+      isOwner: true
+    });
+    expect(settingsHub.text).not.toContain("Middle Seats");
+    expect(
+      settingsHub.inlineKeyboard.flat().some((b) => b.callback_data === "nav:seats")
+    ).toBe(false);
   });
 });

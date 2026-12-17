@@ -2,9 +2,11 @@ import {
   buildMovieUrl,
   buildShowBookingUrl,
   formatAlertDateLabel,
-  formatDateDdMm,
+  formatSeatCountLabel,
   formatTime12h,
   getDhakaDateString,
+  getSeatIntensity,
+  getSeatIntensityIcon,
   isShowCurrentlyBookable
 } from "./bookability.js";
 import {
@@ -15,13 +17,10 @@ import {
 import { detectChanges } from "./diff.js";
 import { matchesSubscriberShowFilters } from "./filters.js";
 import type { KicholeClient } from "./kichole.js";
-import { findBestMiddleSeats } from "./seats.js";
 import type {
   DetectedEvent,
   MonitorRunResult,
   NotificationRecord,
-  RawShowAvailability,
-  ShowSeatRecommendation,
   SubscriberRecord
 } from "./types.js";
 import type { StorageAdapter } from "../db/interface.js";
@@ -172,29 +171,8 @@ export async function runMonitorCheck(
       ? await input.storage.getActiveSubscribers()
       : [];
 
-    // Cache fetched RawShowAvailability across subscribers (max 6 fetches/run)
-    const availCache = new Map<string, RawShowAvailability | null>();
-    let seatFetchesRemaining = 6;
     const maxTelegramCallsPerRun = 35;
     let telegramCallsMade = 0;
-
-    async function getCachedAvailability(
-      showId: string
-    ): Promise<RawShowAvailability | null> {
-      if (availCache.has(showId)) {
-        return availCache.get(showId) ?? null;
-      }
-      if (
-        seatFetchesRemaining <= 0 ||
-        typeof input.client.fetchShowAvailability !== "function"
-      ) {
-        return null;
-      }
-      seatFetchesRemaining--;
-      const avail = await input.client.fetchShowAvailability(showId);
-      availCache.set(showId, avail);
-      return avail;
-    }
 
     // Priority Target Date Alerts (bypass weekend/watchlist/format/time/budget filters)
     const targetAlertedShowIdsByChat = new Map<string, Set<string>>();
@@ -416,30 +394,6 @@ export async function runMonitorCheck(
                 : event.bookingUrl
           };
 
-          if (subEvent.eventType !== "new_coming_soon" && subShows.length > 0) {
-            const recs: ShowSeatRecommendation[] = [];
-            for (const show of subShows.slice(0, 2)) {
-              const avail = await getCachedAvailability(show.id);
-              if (!avail) continue;
-              const rec = findBestMiddleSeats(avail, sub.preferredSeatCount);
-              if (rec.bestOptions.length > 0) {
-                recs.push({
-                  showId: show.id,
-                  venueShortCode:
-                    event.venuesById[show.venueId]?.shortCode ?? show.venueId,
-                  showDate: show.showDate,
-                  showTime: show.showTime,
-                  seatCount: rec.seatCount,
-                  totalAvailable: rec.totalAvailable,
-                  bestOptions: rec.bestOptions
-                });
-              }
-            }
-            if (recs.length > 0) {
-              subEvent.seatRecommendations = recs;
-            }
-          }
-
           try {
             telegramCallsMade++;
             await input.telegram.sendDetectedEvent(
@@ -530,19 +484,14 @@ export async function runMonitorCheck(
           continue;
         }
 
-        const seatCount = subMap.get(watch.chatId)?.preferredSeatCount ?? settings.preferredSeatCount;
+        const icon = getSeatIntensityIcon(getSeatIntensity(show));
+        const seatLabel = formatSeatCountLabel(show);
 
         if (watch.lastAlertedState === "sold_out") {
-          const avail = await getCachedAvailability(show.id);
-          const rec = avail ? findBestMiddleSeats(avail, seatCount) : null;
-          const seatLine =
-            rec && rec.bestOptions.length > 0
-              ? `\n🎯 Best ${seatCount} seats: <b>${escapeHtml(rec.bestOptions[0]!.labels.join(", "))}</b>`
-              : "";
           try {
             telegramCallsMade++;
             await input.telegram.sendSystemMessage(
-              `🔓 <b>SEATS FREED UP</b>\n━━━━━━━━━━━━━━\n🎬 <b>${escapeHtml(movieTitle)}</b>\n━━━━━━━━━━━━━━\n🗓 <b>${escapeHtml(formatAlertDateLabel(show.showDate))}</b>\n<blockquote>📍 <b>${escapeHtml(venueLabel)}</b>\n🕒 <a href="${showUrl}">${escapeHtml(formatTime12h(show.showTime))}</a> (${show.availableSeats} seats)${seatLine}</blockquote>\n<i>Tap the time above to open its seat page</i>`,
+              `🔓 <b>SEATS FREED UP</b>\n━━━━━━━━━━━━━━\n🎬 <b>${escapeHtml(movieTitle)}</b>\n━━━━━━━━━━━━━━\n🗓 <b>${escapeHtml(formatAlertDateLabel(show.showDate))}</b>\n<blockquote>📍 <b>${escapeHtml(venueLabel)}</b>\n${icon} <a href="${showUrl}">${escapeHtml(formatTime12h(show.showTime))}</a> · ${escapeHtml(seatLabel)}</blockquote>\n<i>Tap the time above to book</i>`,
               watch.chatId
             );
             notificationsSent++;
@@ -561,16 +510,10 @@ export async function runMonitorCheck(
           show.availableSeats <= watch.lowSeatThreshold &&
           watch.lastAlertedState !== "low_seats"
         ) {
-          const avail = await getCachedAvailability(show.id);
-          const rec = avail ? findBestMiddleSeats(avail, seatCount) : null;
-          const seatLine =
-            rec && rec.bestOptions.length > 0
-              ? `\n🎯 Best ${seatCount} seats: <b>${escapeHtml(rec.bestOptions[0]!.labels.join(", "))}</b>`
-              : "";
           try {
             telegramCallsMade++;
             await input.telegram.sendSystemMessage(
-              `🔥 <b>FILLING FAST · ${show.availableSeats} seats left</b>\n━━━━━━━━━━━━━━\n🎬 <b>${escapeHtml(movieTitle)}</b>\n━━━━━━━━━━━━━━\n🗓 <b>${escapeHtml(formatAlertDateLabel(show.showDate))}</b>\n<blockquote>📍 <b>${escapeHtml(venueLabel)}</b>\n🕒 <a href="${showUrl}">${escapeHtml(formatTime12h(show.showTime))}</a> 🔥${seatLine}</blockquote>\n<i>Tap the time above to open its seat page</i>`,
+              `🔥 <b>FILLING FAST · ${show.availableSeats} seats left</b>\n━━━━━━━━━━━━━━\n🎬 <b>${escapeHtml(movieTitle)}</b>\n━━━━━━━━━━━━━━\n🗓 <b>${escapeHtml(formatAlertDateLabel(show.showDate))}</b>\n<blockquote>📍 <b>${escapeHtml(venueLabel)}</b>\n${icon} <a href="${showUrl}">${escapeHtml(formatTime12h(show.showTime))}</a> · ${escapeHtml(seatLabel)}</blockquote>\n<i>Tap the time above to book</i>`,
               watch.chatId
             );
             notificationsSent++;

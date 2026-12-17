@@ -6,12 +6,16 @@ import {
   formatDateDdMmYyyy,
   formatDhakaTimestamp,
   formatHumanDateLabel,
+  formatIntensitySummary,
   formatPriceBdt,
+  formatSeatCountLabel,
   formatTime12h,
   getDhakaWeekDates,
+  getSeatIntensity,
+  getSeatIntensityIcon,
   isComingSoonMovie,
-  isFillingFast,
-  isShowCurrentlyBookable
+  isShowCurrentlyBookable,
+  isShowUpcomingOnline
 } from "../core/bookability.js";
 import {
   describeActiveFilters,
@@ -23,7 +27,6 @@ import type {
   DetectedEvent,
   MonitorSettings,
   MovieRecord,
-  SeatBlockOption,
   ShowRecord,
   ShowWatchRecord,
   SubscriberRecord,
@@ -159,17 +162,17 @@ export function formatEventMessage(
         const venue = venuesById[venueId];
         const venueName = venue ? venue.nameEn : venueId;
         quoteLines.push(`📍 <b>${escapeHtml(venueName)}</b>`);
-        const timeLinks = vShows
-          .map((s) => {
-            const fmtTag =
-              mixedFormats && s.format && s.format !== "2D"
-                ? ` ${escapeHtml(s.format)}`
-                : "";
-            const hot = isFillingFast(s) ? " 🔥" : "";
-            return `<a href="${buildShowBookingUrl(s.id)}">${escapeHtml(formatTime12h(s.showTime))}${fmtTag}</a>${hot}`;
-          })
-          .join(" · ");
-        quoteLines.push(`🕒 ${timeLinks}`);
+        for (const s of vShows) {
+          const icon = getSeatIntensityIcon(getSeatIntensity(s));
+          const seatLabel = formatSeatCountLabel(s);
+          const fmtTag =
+            mixedFormats && s.format && s.format !== "2D"
+              ? ` ${escapeHtml(s.format)}`
+              : "";
+          quoteLines.push(
+            `${icon} <a href="${buildShowBookingUrl(s.id)}">${escapeHtml(formatTime12h(s.showTime))}${fmtTag}</a> · ${escapeHtml(seatLabel)}`
+          );
+        }
       }
       bodyLines.push(`<blockquote>${quoteLines.join("\n")}</blockquote>`);
     }
@@ -178,11 +181,8 @@ export function formatEventMessage(
       bodyLines.push(`<i>+ ${hiddenCount} more show(s) on Star Cineplex</i>`);
     }
 
-    const hasHot = subset.some((s) => isFillingFast(s));
     bodyLines.push(
-      hasHot
-        ? "<i>Tap a time to open its seat page · 🔥 filling fast</i>"
-        : "<i>Tap a time to open its seat page</i>"
+      "<i>Tap a time to book · 🟢 plenty · 🟡 filling · 🔥 low · 🔴 sold out</i>"
     );
 
     return [...headerLines, ...bodyLines].join("\n");
@@ -271,7 +271,7 @@ export function formatSettingsHubMessage(input: {
   const text = [
     "⚙️ <b>Settings &amp; Tools</b>",
     ALERT_DIVIDER,
-    `<blockquote>• <b>Filters:</b> ${escapeHtml(filterSummary)}\n• <b>Middle Seats:</b> ${subscriber.preferredSeatCount} side-by-side\n• <b>Monitor:</b> ${settings.enabled ? "🟢 Active" : "⏸ Paused"} (every ${settings.intervalMinutes} min)</blockquote>`
+    `<blockquote>• <b>Filters:</b> ${escapeHtml(filterSummary)}\n• <b>Monitor:</b> ${settings.enabled ? "🟢 Active" : "⏸ Paused"} (every ${settings.intervalMinutes} min)</blockquote>`
   ].join("\n");
 
   const inlineKeyboard: TelegramInlineKeyboard = [
@@ -280,25 +280,19 @@ export function formatSettingsHubMessage(input: {
       { text: "🎛 Filters", callback_data: "nav:filters" }
     ],
     [
-      {
-        text: `🎯 Middle Seats (${subscriber.preferredSeatCount})`,
-        callback_data: "nav:seats"
-      },
-      { text: "📅 Date Alerts", callback_data: "nav:datealerts" }
+      { text: "📅 Date Alerts", callback_data: "nav:datealerts" },
+      { text: "📣 Coming Soon", callback_data: "nav:comingsoon" }
     ],
     [
-      { text: "📣 Coming Soon", callback_data: "nav:comingsoon" },
-      { text: "📊 Monitor Status", callback_data: "nav:status" }
-    ],
-    ...(isOwner
-      ? [
-          [
+      { text: "📊 Monitor Status", callback_data: "nav:status" },
+      ...(isOwner
+        ? [
             settings.enabled
               ? { text: "⏸ Pause Monitor", callback_data: "monitor:pause" }
               : { text: "▶️ Resume Monitor", callback_data: "monitor:resume" }
           ]
-        ]
-      : []),
+        : [])
+    ],
     ...buildQuickNavRows("settings")
   ];
 
@@ -346,7 +340,7 @@ export function formatStatusMessage(input: {
   const lines = [
     `🍿 <b>Monitor Status</b>`,
     ALERT_DIVIDER,
-    `<blockquote>• <b>Monitor:</b> ${statusEmoji} (${settings.intervalMinutes}m${settings.intervalMinutes === 1 ? " · Turbo" : ""})\n• <b>This Chat:</b> ${isSubscribed ? "🔔 Subscribed" : "🔕 Unsubscribed (/start)"}\n• <b>Branches:</b> ${escapeHtml(branchSummary)} · 🎯 ${seatCount} seats\n• <b>Last Check:</b> ${escapeHtml(formatDhakaTimestamp(settings.lastSuccessfulCheckAt))}\n• <b>Last Alert:</b> ${escapeHtml(formatDhakaTimestamp(settings.lastDetectedUpdateAt))}\n• <b>Catalog:</b> ${bookableMovieIds.size} bookable (${bookableShows.length} shows), ${comingSoonCount} coming soon\n• <b>Errors:</b> ${settings.consecutiveErrors}</blockquote>`
+    `<blockquote>• <b>Monitor:</b> ${statusEmoji} (${settings.intervalMinutes}m${settings.intervalMinutes === 1 ? " · Turbo" : ""})\n• <b>This Chat:</b> ${isSubscribed ? "🔔 Subscribed" : "🔕 Unsubscribed (/start)"}\n• <b>Branches:</b> ${escapeHtml(branchSummary)}\n• <b>Last Check:</b> ${escapeHtml(formatDhakaTimestamp(settings.lastSuccessfulCheckAt))}\n• <b>Last Alert:</b> ${escapeHtml(formatDhakaTimestamp(settings.lastDetectedUpdateAt))}\n• <b>Catalog:</b> ${bookableMovieIds.size} bookable (${bookableShows.length} shows), ${comingSoonCount} coming soon\n• <b>Errors:</b> ${settings.consecutiveErrors}</blockquote>`
   ];
 
   const inlineKeyboard: TelegramInlineKeyboard = [];
@@ -451,7 +445,7 @@ export function formatNowShowingMessage(input: {
   }
   lines.push(
     `<blockquote>${quoteLines.join("\n")}</blockquote>`,
-    `<i>🎛 ${escapeHtml(filterSummary)} · 🎯 ${seatCount} seats · Tap a movie below</i>`
+    `<i>🎛 ${escapeHtml(filterSummary)} · Tap a movie below</i>`
   );
 
   const inlineKeyboard: TelegramInlineKeyboard = [];
@@ -469,8 +463,6 @@ export function formatMovieShowtimesMessage(input: {
   venues: VenueRecord[];
   subscriber?: SubscriberRecord;
   preferredBranchIds: string[];
-  preferredSeatCount: number;
-  seatRecsByShowId: Map<string, SeatBlockOption[]>;
   selectedDate?: string | null;
   nowUtcMs?: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
@@ -480,8 +472,6 @@ export function formatMovieShowtimesMessage(input: {
     venues,
     subscriber,
     preferredBranchIds,
-    preferredSeatCount,
-    seatRecsByShowId,
     selectedDate = null
   } = input;
   const nowUtcMs = input.nowUtcMs ?? Date.now();
@@ -505,7 +495,7 @@ export function formatMovieShowtimesMessage(input: {
     .filter(
       (s) =>
         s.movieId === movie.id &&
-        isShowCurrentlyBookable(s, nowUtcMs) &&
+        isShowUpcomingOnline(s, nowUtcMs) &&
         matchesSubscriberShowFilters(s, filterSub)
     )
     .sort((a, b) => {
@@ -551,9 +541,11 @@ export function formatMovieShowtimesMessage(input: {
   }
 
   const dayLabel = formatHumanDateLabel(activeDate, nowUtcMs);
+  const intensitySummary = formatIntensitySummary(filtered);
   const lines = [
     `🎬 <b>${escapeHtml(movie.titleEn)}</b>`,
     `🗓 <b>${escapeHtml(dayLabel)} (${escapeHtml(formatDateDdMm(activeDate))})</b> · ${filtered.length} show${filtered.length === 1 ? "" : "s"}`,
+    ...(intensitySummary ? [`📊 ${intensitySummary}`] : []),
     ALERT_DIVIDER
   ];
 
@@ -572,14 +564,10 @@ export function formatMovieShowtimesMessage(input: {
     quoteLines.push(`📍 <b>${escapeHtml(vLabel)}</b>`);
     for (const s of vShows) {
       const fmt = s.format && s.format !== "2D" ? ` ${escapeHtml(s.format)}` : "";
-      const hot = isFillingFast(s) ? " 🔥" : "";
-      const recs = seatRecsByShowId.get(s.id);
-      const recText =
-        recs && recs.length > 0
-          ? ` · 🎯 <b>${escapeHtml(recs[0]!.labels.join(", "))}</b>`
-          : "";
+      const icon = getSeatIntensityIcon(getSeatIntensity(s));
+      const seatLabel = formatSeatCountLabel(s);
       quoteLines.push(
-        `🕒 <a href="${buildShowBookingUrl(s.id)}">${escapeHtml(formatTime12h(s.showTime))}</a>${fmt}${hot}${recText}`
+        `${icon} <a href="${buildShowBookingUrl(s.id)}">${escapeHtml(formatTime12h(s.showTime))}</a>${fmt} · ${escapeHtml(seatLabel)}`
       );
     }
   }
@@ -589,20 +577,19 @@ export function formatMovieShowtimesMessage(input: {
     lines.push(`<i>+ ${filtered.length - 14} more show(s) on Star Cineplex</i>`);
   }
 
-  const hasHot = filtered.some((s) => isFillingFast(s));
   lines.push(
-    `<i>Tap any time to open its seat page${hasHot ? " · 🔥 filling fast" : ""}</i>`
+    "<i>Tap a time to book · 🟢 plenty · 🟡 filling · 🔥 low · 🔴 sold out</i>"
   );
 
   const inlineKeyboard: TelegramInlineKeyboard = [];
-  if (filtered.length <= 3) {
-    for (const s of filtered) {
+  const bookableFiltered = filtered.filter((s) => s.availableSeats > 0);
+  if (bookableFiltered.length <= 3) {
+    for (const s of bookableFiltered) {
       const code = venueMap.get(s.venueId)?.shortCode ?? "";
       const fmt = s.format && s.format !== "2D" ? ` (${s.format})` : "";
-      const recs = seatRecsByShowId.get(s.id);
-      const seatHint =
-        recs && recs.length > 0 ? ` · 🎯 ${recs[0]!.labels.join(",")}` : "";
-      const btnText = `🎟 ${code} · ${formatTime12h(s.showTime)}${fmt}${seatHint}`;
+      const icon = getSeatIntensityIcon(getSeatIntensity(s));
+      const seatLabel = formatSeatCountLabel(s);
+      const btnText = `${icon} ${code} · ${formatTime12h(s.showTime)}${fmt} · ${seatLabel}`;
       inlineKeyboard.push([{ text: btnText, url: buildShowBookingUrl(s.id) }]);
     }
   }
@@ -650,7 +637,7 @@ export function formatShowWatchPickerMessage(input: {
       (s) =>
         s.movieId === movie.id &&
         s.showDate === selectedDate &&
-        isShowCurrentlyBookable(s, nowUtcMs) &&
+        isShowUpcomingOnline(s, nowUtcMs) &&
         matchesSubscriberShowFilters(s, subscriber)
     )
     .sort((a, b) => a.showTime.localeCompare(b.showTime));
@@ -668,9 +655,11 @@ export function formatShowWatchPickerMessage(input: {
     .map((s) => {
       const code = venueMap.get(s.venueId)?.shortCode ?? "";
       const isW = watchedShowIds.has(s.id);
+      const icon = getSeatIntensityIcon(getSeatIntensity(s));
+      const seatLabel = formatSeatCountLabel(s);
       return [
         {
-          text: `${isW ? "✅ Watching · " : "👀 "}${code} · ${formatTime12h(s.showTime)} (${s.availableSeats} seats)`,
+          text: `${isW ? "✅ Watching · " : `${icon} `}${code} · ${formatTime12h(s.showTime)} (${seatLabel})`,
           callback_data: `swatch:${s.id}`
         }
       ];
@@ -785,7 +774,7 @@ export function formatWeekScheduleMessage(input: {
 
     const lines = [
       "📅 <b>Weekly Schedule (Next 7 Days)</b>",
-      `🎛 <b>${escapeHtml(branchLabel)}</b> · 🎯 ${preferredSeatCount} seats · ${horizonText}`,
+      `🎛 <b>${escapeHtml(branchLabel)}</b> · ${horizonText}`,
       ALERT_DIVIDER
     ];
 
@@ -850,7 +839,7 @@ export function formatWeekScheduleMessage(input: {
 
   const lines = [
     `📅 <b>Schedule · ${escapeHtml(dayTitle)}</b>`,
-    `📍 Filter: <b>${escapeHtml(branchLabel)}</b> · 🎯 <b>${preferredSeatCount}</b> seats`,
+    `📍 Filter: <b>${escapeHtml(branchLabel)}</b>`,
     ""
   ];
 
@@ -1239,28 +1228,6 @@ export function formatMovieInfoMessage(input: {
   return { text: lines.join("\n"), inlineKeyboard };
 }
 
-export function formatSeatsPickerMessage(currentCount: number): {
-  text: string;
-  inlineKeyboard: TelegramInlineKeyboard;
-} {
-  const text = [
-    "🎯 <b>Preferred Middle Seats</b>",
-    "",
-    `Currently recommending <b>${currentCount} side-by-side middle seat${currentCount === 1 ? "" : "s"}</b> in alerts &amp; showtime details.`,
-    "Tap a number below to change:"
-  ].join("\n");
-
-  const row: TelegramInlineButton[] = [1, 2, 3, 4, 5, 6].map((n) => ({
-    text: n === currentCount ? `✅ ${n}` : `${n}`,
-    callback_data: `seats:set:${n}`
-  }));
-
-  return {
-    text,
-    inlineKeyboard: [row, ...buildQuickNavRows("seats")]
-  };
-}
-
 export function formatBranchesMessage(
   venues: VenueRecord[],
   preferredBranchIds: string[]
@@ -1415,7 +1382,6 @@ export function formatHelpMessage(isOwner = true): string {
     "/watch — Watchlist &amp; show alerts",
     "/filters — Format, time, weekend &amp; budget filters",
     "/branches — Filter cinema branches",
-    "/seats &lt;1-6&gt; — Preferred middle seats",
     "/settings — Settings &amp; tools hub",
     "/status — Monitor health &amp; active filters",
     "/start | /stop — Subscribe or unsubscribe this chat"
