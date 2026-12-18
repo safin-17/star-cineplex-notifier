@@ -167,6 +167,7 @@ export interface DetectedEvent {
   summary: string;
   seatRecommendations?: ShowSeatRecommendation[];
   isWatchlistHit?: boolean;
+  isHighAlert?: boolean;
 }
 
 export interface NotificationRecord {
@@ -239,6 +240,11 @@ export interface SubscriberRecord {
   maxPriceBdt: number | null;
   alertDisabledDates: string[];
   alertAllowedDates: string[];
+  alertEmail: string | null;
+  whatsappPhone: string | null;
+  whatsappApiKey: string | null;
+  highAlertDates: string[];
+  highAlertMovieIds: string[];
   notifyComingSoon: boolean;
   notifyNewShowtime: boolean;
   notifyReopened: boolean;

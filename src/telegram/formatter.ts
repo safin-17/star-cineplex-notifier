@@ -64,14 +64,21 @@ function visibleLength(html: string): number {
 }
 
 function eventHeader(event: DetectedEvent): string {
-  const star = event.isWatchlistHit ? "⭐ " : "";
+  const high = event.isHighAlert ? "🚨 <b>HIGH ALERT · " : "";
+  const star = !event.isHighAlert && event.isWatchlistHit ? "⭐ " : "";
   switch (event.eventType) {
     case "movie_bookable":
-      return `${star}🎟 <b>BOOKING OPEN</b>`;
+      return event.isHighAlert
+        ? `${high}BOOKING OPEN</b>`
+        : `${star}🎟 <b>BOOKING OPEN</b>`;
     case "new_showtimes":
-      return `${star}🆕 <b>NEW SHOWTIMES</b>`;
+      return event.isHighAlert
+        ? `${high}NEW SHOWTIMES</b>`
+        : `${star}🆕 <b>NEW SHOWTIMES</b>`;
     case "show_reopened":
-      return `${star}🔓 <b>SEATS REOPENED</b>`;
+      return event.isHighAlert
+        ? `${high}SEATS REOPENED</b>`
+        : `${star}🔓 <b>SEATS REOPENED</b>`;
     case "new_coming_soon":
       return `${star}📣 <b>COMING SOON</b>`;
   }
@@ -286,9 +293,7 @@ export function formatSettingsHubMessage(input: {
     ],
     [
       { text: "📊 Monitor Status", callback_data: "nav:status" },
-      ...(isOwner
-        ? [{ text: "📨 Email & WhatsApp", callback_data: "nav:extalerts" }]
-        : [])
+      { text: "🚨 High Alerts", callback_data: "nav:highalerts" }
     ],
     ...(isOwner
       ? [
@@ -1309,74 +1314,163 @@ export function formatAlertDaysMessage(input: {
   return { text: lines.join("\n"), inlineKeyboard };
 }
 
-export function formatExternalAlertsMessage(input: {
-  settings: MonitorSettings;
-  emailConfigured: boolean;
+export function formatHighAlertsHubMessage(input: {
+  subscriber: SubscriberRecord;
+  movies: MovieRecord[];
+  emailBackendReady: boolean;
   emailProvider: string | null;
-  whatsappConfigured: boolean;
+  defaultOwnerEmail: string | null;
+  hasDefaultOwnerWa: boolean;
+  isOwner: boolean;
   nowUtcMs: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
   const {
-    settings,
-    emailConfigured,
+    subscriber,
+    movies,
+    emailBackendReady,
     emailProvider,
-    whatsappConfigured,
+    defaultOwnerEmail,
+    hasDefaultOwnerWa,
+    isOwner,
     nowUtcMs
   } = input;
   const todayDhaka = getDhakaDateString(nowUtcMs, 0);
-  const days = getDhakaWeekDates(nowUtcMs, 14);
-  const activeDates = (settings.externalAlertDates ?? [])
+  const movieMap = new Map(movies.map((m) => [m.id, m.titleEn]));
+
+  const effectiveEmail =
+    subscriber.alertEmail || (isOwner ? defaultOwnerEmail : null);
+  const emailDisplay = effectiveEmail
+    ? `${effectiveEmail}${emailBackendReady ? ` (${emailProvider})` : " (email sender not configured yet)"}`
+    : "Not set — send /myemail you@gmail.com";
+
+  const hasOwnWa = Boolean(subscriber.whatsappPhone && subscriber.whatsappApiKey);
+  const waDisplay = hasOwnWa
+    ? `Connected (${subscriber.whatsappPhone})`
+    : isOwner && hasDefaultOwnerWa
+      ? "Connected (owner default)"
+      : "Not set — DM /mywhatsapp <phone> <key>";
+
+  const activeDates = (subscriber.highAlertDates ?? [])
     .filter((d) => d >= todayDhaka)
     .sort();
-  const activeSet = new Set(activeDates);
-
-  const emailStatus = emailConfigured
-    ? `${settings.emailAlertsEnabled ? "🟢 ON" : "⏸ OFF"} (${emailProvider})`
-    : "⚪ Not configured";
-  const waStatus = whatsappConfigured
-    ? settings.whatsappAlertsEnabled
-      ? "🟢 ON (CallMeBot)"
-      : "⏸ OFF (CallMeBot)"
-    : "⚪ Not configured";
   const dateSummary =
     activeDates.length > 0
       ? activeDates.map((d) => formatAlertDateLabel(d)).join(", ")
-      : "None selected";
+      : "Any date";
+
+  const activeMovies = (subscriber.highAlertMovieIds ?? [])
+    .map((id) => movieMap.get(id) ?? id);
+  const movieSummary =
+    activeMovies.length > 0 ? activeMovies.join(", ") : "Any movie";
+
+  const isArmed =
+    activeDates.length > 0 || (subscriber.highAlertMovieIds ?? []).length > 0;
 
   const lines = [
-    "📨 <b>Specific-Day Email &amp; WhatsApp</b>",
+    "🚨 <b>High Alerts (Email &amp; WhatsApp)</b>",
     ALERT_DIVIDER,
-    `<blockquote>• <b>Email:</b> ${escapeHtml(emailStatus)}\n• <b>WhatsApp:</b> ${escapeHtml(waStatus)}\n• <b>Target Dates:</b> ${escapeHtml(dateSummary)}</blockquote>`,
-    "<i>Tap dates below to toggle Email/WhatsApp delivery for those specific days ($0/mo free tier):</i>"
+    `<blockquote>• <b>Status:</b> ${isArmed ? "🚨 Armed" : "⚪ Off (pick movies or dates below)"}\n• <b>High-Alert Movies:</b> ${escapeHtml(movieSummary)}\n• <b>High-Alert Dates:</b> ${escapeHtml(dateSummary)}\n• <b>Your Email:</b> ${escapeHtml(emailDisplay)}\n• <b>Your WhatsApp:</b> ${escapeHtml(waDisplay)}</blockquote>`,
+    "<i>Normal daily movie alerts stay in Telegram. Only your chosen High Alerts also send to Email &amp; WhatsApp.</i>"
   ];
 
   const inlineKeyboard: TelegramInlineKeyboard = [
     [
       {
-        text: `📧 Email: ${settings.emailAlertsEnabled ? "ON" : "OFF"}`,
-        callback_data: "ext:email:toggle"
+        text: `🎬 Pick Movies (${(subscriber.highAlertMovieIds ?? []).length})`,
+        callback_data: "ha:movies"
       },
       {
-        text: `💬 WhatsApp: ${settings.whatsappAlertsEnabled ? "ON" : "OFF"}`,
-        callback_data: "ext:wa:toggle"
+        text: `📅 Pick Dates (${activeDates.length})`,
+        callback_data: "ha:dates"
       }
-    ]
+    ],
+    [
+      { text: "🧪 Test Email", callback_data: "ha:test:email" },
+      { text: "🧪 Test WhatsApp", callback_data: "ha:test:wa" }
+    ],
+    [
+      { text: "♻️ Clear High Alerts", callback_data: "ha:clear" },
+      { text: "« Settings", callback_data: "nav:settings" }
+    ],
+    ...buildQuickNavRows("settings")
   ];
 
+  return { text: lines.join("\n"), inlineKeyboard };
+}
+
+export function formatHighAlertMoviesPicker(input: {
+  subscriber: SubscriberRecord;
+  movies: MovieRecord[];
+  shows: ShowRecord[];
+  nowUtcMs: number;
+}): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
+  const { subscriber, movies, shows, nowUtcMs } = input;
+  const selected = new Set(subscriber.highAlertMovieIds ?? []);
+  const bookableIds = new Set(
+    shows.filter((s) => isShowCurrentlyBookable(s, nowUtcMs)).map((s) => s.movieId)
+  );
+  const candidates = movies
+    .filter(
+      (m) =>
+        selected.has(m.id) || isComingSoonMovie(m) || bookableIds.has(m.id)
+    )
+    .sort((a, b) => {
+      const aS = selected.has(a.id) ? 0 : 1;
+      const bS = selected.has(b.id) ? 0 : 1;
+      if (aS !== bS) return aS - bS;
+      return a.titleEn.localeCompare(b.titleEn);
+    });
+
+  const lines = [
+    "🎬 <b>High-Alert Movies</b>",
+    ALERT_DIVIDER,
+    "<blockquote>Tap movies below to mark them for Email &amp; WhatsApp High Alerts (leave empty for any movie on your chosen dates):</blockquote>"
+  ];
+
+  const inlineKeyboard: TelegramInlineKeyboard = [];
+  const btns: TelegramInlineButton[] = candidates.slice(0, 14).map((m) => ({
+    text: `${selected.has(m.id) ? "🚨 " : "⬜ "}${truncateLabel(m.titleEn, 22)}`,
+    callback_data: `ham:${m.id}`
+  }));
+  for (let i = 0; i < btns.length; i += 2) {
+    inlineKeyboard.push(btns.slice(i, i + 2));
+  }
+
+  inlineKeyboard.push([
+    { text: "« High Alerts", callback_data: "nav:highalerts" },
+    { text: "📅 Pick Dates", callback_data: "ha:dates" }
+  ]);
+
+  return { text: lines.join("\n"), inlineKeyboard };
+}
+
+export function formatHighAlertDatesPicker(input: {
+  subscriber: SubscriberRecord;
+  nowUtcMs: number;
+}): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
+  const { subscriber, nowUtcMs } = input;
+  const selected = new Set(subscriber.highAlertDates ?? []);
+  const days = getDhakaWeekDates(nowUtcMs, 14);
+
+  const lines = [
+    "📅 <b>High-Alert Dates</b>",
+    ALERT_DIVIDER,
+    "<blockquote>Tap dates below to mark them for Email &amp; WhatsApp High Alerts:</blockquote>"
+  ];
+
+  const inlineKeyboard: TelegramInlineKeyboard = [];
   const btns: TelegramInlineButton[] = days.map((d) => ({
-    text: `${activeSet.has(d.date) ? "📨 " : "⬜ "}${d.dayShort} ${formatDateDdMm(d.date)}`,
-    callback_data: `extd:${d.date}`
+    text: `${selected.has(d.date) ? "🚨 " : "⬜ "}${d.dayShort} ${formatDateDdMm(d.date)}`,
+    callback_data: `had:${d.date}`
   }));
   for (let i = 0; i < btns.length; i += 3) {
     inlineKeyboard.push(btns.slice(i, i + 3));
   }
 
   inlineKeyboard.push([
-    { text: "🧪 Test Email", callback_data: "ext:test:email" },
-    { text: "🧪 Test WhatsApp", callback_data: "ext:test:wa" },
-    { text: "♻️ Clear", callback_data: "ext:clear" }
+    { text: "« High Alerts", callback_data: "nav:highalerts" },
+    { text: "🎬 Pick Movies", callback_data: "ha:movies" }
   ]);
-  inlineKeyboard.push(...buildQuickNavRows("settings"));
 
   return { text: lines.join("\n"), inlineKeyboard };
 }
@@ -1393,6 +1487,9 @@ export function formatHelpMessage(isOwner = true): string {
     "",
     "<b>Alerts &amp; Filters:</b>",
     "/alertdays — Mute any day or filter ONLY specific days (e.g. <code>/alertdays only 24/12</code>, <code>/alertdays mute today</code>)",
+    "/highalerts — Choose movies &amp; dates for Email/WhatsApp High Alerts",
+    "/myemail &lt;email|off&gt; — Set your email for High Alerts",
+    "/mywhatsapp &lt;phone&gt; &lt;key|off&gt; — Set CallMeBot WhatsApp (DM only)",
     "/watch — Watchlist &amp; show alerts",
     "/filters — Format, time, weekend &amp; budget filters",
     "/branches — Filter cinema branches",
@@ -1405,7 +1502,6 @@ export function formatHelpMessage(isOwner = true): string {
     lines.push(
       "",
       "<b>Admin:</b>",
-      "/extalert — Specific-day Email &amp; WhatsApp alerts",
       "/pause | /resume — Global monitor control",
       "/interval &lt;1|2|3|5|10&gt; — Check interval (min)",
       "/check — Run immediate check",

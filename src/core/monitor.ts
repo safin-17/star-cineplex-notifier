@@ -14,7 +14,10 @@ import {
 } from "./constants.js";
 import { detectChanges } from "./diff.js";
 import type { ExternalNotifier } from "./external-alerts.js";
-import { matchesSubscriberAlertFilters } from "./filters.js";
+import {
+  matchHighAlertShows,
+  matchesSubscriberAlertFilters
+} from "./filters.js";
 import type { KicholeClient } from "./kichole.js";
 import type {
   DetectedEvent,
@@ -156,6 +159,11 @@ export async function runMonitorCheck(
           maxPriceBdt: null,
           alertDisabledDates: [],
           alertAllowedDates: [],
+          alertEmail: null,
+          whatsappPhone: null,
+          whatsappApiKey: null,
+          highAlertDates: [],
+          highAlertMovieIds: [],
           notifyComingSoon: settings.notifyComingSoon,
           notifyNewShowtime: settings.notifyNewShowtime,
           notifyReopened: settings.notifyReopened,
@@ -174,9 +182,6 @@ export async function runMonitorCheck(
 
     const maxTelegramCallsPerRun = 35;
     let telegramCallsMade = 0;
-    const activeExternalDates = new Set(
-      (settings.externalAlertDates ?? []).filter((d) => d >= todayDhaka)
-    );
 
     for (const event of eventsToDispatch) {
       const alreadySent = await input.storage.hasNotificationKey(event.dedupeKey);
@@ -206,6 +211,11 @@ export async function runMonitorCheck(
                   maxPriceBdt: null,
                   alertDisabledDates: [],
                   alertAllowedDates: [],
+                  alertEmail: null,
+                  whatsappPhone: null,
+                  whatsappApiKey: null,
+                  highAlertDates: [],
+                  highAlertMovieIds: [],
                   notifyComingSoon: settings.notifyComingSoon,
                   notifyNewShowtime: settings.notifyNewShowtime,
                   notifyReopened: settings.notifyReopened,
@@ -234,18 +244,31 @@ export async function runMonitorCheck(
             continue;
           }
 
+          const highShows = matchHighAlertShows(event, sub, todayDhaka);
+          const isHighHit = highShows.length > 0;
+
           if (
             event.eventType === "new_coming_soon" &&
-            sub.alertAllowedDates.length > 0
+            sub.alertAllowedDates.length > 0 &&
+            !isHighHit
           ) {
             continue;
           }
 
           let subShows = event.shows;
           if (event.shows.length > 0) {
-            subShows = event.shows.filter((s) =>
+            const normalShows = event.shows.filter((s) =>
               matchesSubscriberAlertFilters(s, sub)
             );
+            if (isHighHit) {
+              const seenIds = new Set(normalShows.map((s) => s.id));
+              subShows = [
+                ...normalShows,
+                ...highShows.filter((s) => !seenIds.has(s.id))
+              ];
+            } else {
+              subShows = normalShows;
+            }
             if (subShows.length === 0) {
               continue;
             }
@@ -255,6 +278,7 @@ export async function runMonitorCheck(
             ...event,
             shows: subShows,
             isWatchlistHit: sub.watchlistMovieIds.includes(event.movie.id),
+            isHighAlert: isHighHit,
             bookingUrl:
               subShows.length > 0
                 ? buildShowBookingUrl(subShows[0]!.id)
@@ -275,6 +299,107 @@ export async function runMonitorCheck(
               await input.storage
                 .updateSubscriber(sub.chatId, { isActive: false })
                 .catch(() => {});
+            }
+          }
+
+          // Per-user High Alert routing to personal Email & WhatsApp
+          if (isHighHit && input.external) {
+            const highEvent: DetectedEvent = {
+              ...event,
+              shows: highShows,
+              isHighAlert: true,
+              bookingUrl: buildShowBookingUrl(highShows[0]!.id)
+            };
+
+            const toEmail =
+              sub.alertEmail ||
+              (sub.chatId === defaultChatId
+                ? input.external.getDefaultEmailTo()
+                : null);
+
+            if (
+              toEmail &&
+              settings.emailAlertsEnabled &&
+              input.external.canSendEmail()
+            ) {
+              const emailKey = `ext_email:${sub.chatId}:${event.dedupeKey}`;
+              if (!(await input.storage.hasNotificationKey(emailKey))) {
+                try {
+                  await input.external.sendEmailEvent(highEvent, toEmail);
+                  notificationsSent++;
+                  await input.storage.insertNotification({
+                    dedupeKey: emailKey,
+                    eventType: "external_email",
+                    movieId: event.movie.id,
+                    movieTitle: event.movie.titleEn,
+                    venueIds: Array.from(new Set(highShows.map((s) => s.venueId))),
+                    showIds: highShows.map((s) => s.id),
+                    summary: `High Alert email sent (${highShows.length} show(s))`,
+                    bookingUrl: highEvent.bookingUrl,
+                    status: "sent",
+                    errorMessage: null,
+                    createdAt: startedAt
+                  });
+                } catch (err) {
+                  await input.storage.insertNotification({
+                    dedupeKey: emailKey,
+                    eventType: "external_email",
+                    movieId: event.movie.id,
+                    movieTitle: event.movie.titleEn,
+                    venueIds: Array.from(new Set(highShows.map((s) => s.venueId))),
+                    showIds: highShows.map((s) => s.id),
+                    summary: `High Alert email failed (${highShows.length} show(s))`,
+                    bookingUrl: highEvent.bookingUrl,
+                    status: "failed",
+                    errorMessage: err instanceof Error ? err.message : String(err),
+                    createdAt: startedAt
+                  });
+                }
+              }
+            }
+
+            const waCreds =
+              sub.whatsappPhone && sub.whatsappApiKey
+                ? { phone: sub.whatsappPhone, apikey: sub.whatsappApiKey }
+                : sub.chatId === defaultChatId
+                  ? input.external.getDefaultWhatsApp()
+                  : null;
+
+            if (waCreds && settings.whatsappAlertsEnabled) {
+              const waKey = `ext_wa:${sub.chatId}:${event.dedupeKey}`;
+              if (!(await input.storage.hasNotificationKey(waKey))) {
+                try {
+                  await input.external.sendWhatsAppEvent(highEvent, waCreds);
+                  notificationsSent++;
+                  await input.storage.insertNotification({
+                    dedupeKey: waKey,
+                    eventType: "external_whatsapp",
+                    movieId: event.movie.id,
+                    movieTitle: event.movie.titleEn,
+                    venueIds: Array.from(new Set(highShows.map((s) => s.venueId))),
+                    showIds: highShows.map((s) => s.id),
+                    summary: `High Alert WhatsApp sent (${highShows.length} show(s))`,
+                    bookingUrl: highEvent.bookingUrl,
+                    status: "sent",
+                    errorMessage: null,
+                    createdAt: startedAt
+                  });
+                } catch (err) {
+                  await input.storage.insertNotification({
+                    dedupeKey: waKey,
+                    eventType: "external_whatsapp",
+                    movieId: event.movie.id,
+                    movieTitle: event.movie.titleEn,
+                    venueIds: Array.from(new Set(highShows.map((s) => s.venueId))),
+                    showIds: highShows.map((s) => s.id),
+                    summary: `High Alert WhatsApp failed (${highShows.length} show(s))`,
+                    bookingUrl: highEvent.bookingUrl,
+                    status: "failed",
+                    errorMessage: err instanceof Error ? err.message : String(err),
+                    createdAt: startedAt
+                  });
+                }
+              }
             }
           }
         }
@@ -301,105 +426,6 @@ export async function runMonitorCheck(
         errorMessage: status === "failed" ? lastError : null,
         createdAt: startedAt
       });
-
-      // Specific-Day External Alerts (Free Email / WhatsApp)
-      if (
-        input.external &&
-        activeExternalDates.size > 0 &&
-        event.eventType !== "new_coming_soon" &&
-        event.shows.length > 0
-      ) {
-        const extShows = event.shows.filter(
-          (s) =>
-            activeExternalDates.has(s.showDate) &&
-            (settings.preferredBranchIds.length === 0 ||
-              settings.preferredBranchIds.includes(s.venueId))
-        );
-        if (extShows.length > 0) {
-          const extEvent: DetectedEvent = {
-            ...event,
-            shows: extShows,
-            bookingUrl: buildShowBookingUrl(extShows[0]!.id)
-          };
-
-          if (settings.emailAlertsEnabled && input.external.isEmailConfigured()) {
-            const emailKey = `ext_email:${event.dedupeKey}`;
-            if (!(await input.storage.hasNotificationKey(emailKey))) {
-              try {
-                await input.external.sendEmailEvent(extEvent);
-                notificationsSent++;
-                await input.storage.insertNotification({
-                  dedupeKey: emailKey,
-                  eventType: "external_email",
-                  movieId: event.movie.id,
-                  movieTitle: event.movie.titleEn,
-                  venueIds: Array.from(new Set(extShows.map((s) => s.venueId))),
-                  showIds: extShows.map((s) => s.id),
-                  summary: `Email alert sent for ${extShows.length} show(s)`,
-                  bookingUrl: extEvent.bookingUrl,
-                  status: "sent",
-                  errorMessage: null,
-                  createdAt: startedAt
-                });
-              } catch (err) {
-                await input.storage.insertNotification({
-                  dedupeKey: emailKey,
-                  eventType: "external_email",
-                  movieId: event.movie.id,
-                  movieTitle: event.movie.titleEn,
-                  venueIds: Array.from(new Set(extShows.map((s) => s.venueId))),
-                  showIds: extShows.map((s) => s.id),
-                  summary: `Email alert failed for ${extShows.length} show(s)`,
-                  bookingUrl: extEvent.bookingUrl,
-                  status: "failed",
-                  errorMessage: err instanceof Error ? err.message : String(err),
-                  createdAt: startedAt
-                });
-              }
-            }
-          }
-
-          if (
-            settings.whatsappAlertsEnabled &&
-            input.external.isWhatsAppConfigured()
-          ) {
-            const waKey = `ext_whatsapp:${event.dedupeKey}`;
-            if (!(await input.storage.hasNotificationKey(waKey))) {
-              try {
-                await input.external.sendWhatsAppEvent(extEvent);
-                notificationsSent++;
-                await input.storage.insertNotification({
-                  dedupeKey: waKey,
-                  eventType: "external_whatsapp",
-                  movieId: event.movie.id,
-                  movieTitle: event.movie.titleEn,
-                  venueIds: Array.from(new Set(extShows.map((s) => s.venueId))),
-                  showIds: extShows.map((s) => s.id),
-                  summary: `WhatsApp alert sent for ${extShows.length} show(s)`,
-                  bookingUrl: extEvent.bookingUrl,
-                  status: "sent",
-                  errorMessage: null,
-                  createdAt: startedAt
-                });
-              } catch (err) {
-                await input.storage.insertNotification({
-                  dedupeKey: waKey,
-                  eventType: "external_whatsapp",
-                  movieId: event.movie.id,
-                  movieTitle: event.movie.titleEn,
-                  venueIds: Array.from(new Set(extShows.map((s) => s.venueId))),
-                  showIds: extShows.map((s) => s.id),
-                  summary: `WhatsApp alert failed for ${extShows.length} show(s)`,
-                  bookingUrl: extEvent.bookingUrl,
-                  status: "failed",
-                  errorMessage: err instanceof Error ? err.message : String(err),
-                  createdAt: startedAt
-                });
-              }
-            }
-          }
-        }
-      }
     }
 
     // Evaluate specific show watches ("Filling Fast" & sold-out -> reopened seat drops)

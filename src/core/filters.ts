@@ -1,5 +1,6 @@
 import { formatDateDdMm } from "./bookability.js";
 import type {
+  DetectedEvent,
   ShowRecord,
   SubscriberRecord,
   TimeSlotFilter,
@@ -148,6 +149,47 @@ export function describeAlertDayFilter(
   }
 
   return "All days";
+}
+
+export function isValidEmail(email: string): boolean {
+  const trimmed = email.trim();
+  if (trimmed.length === 0 || trimmed.length > 254) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
+}
+
+export function matchHighAlertShows(
+  event: Pick<DetectedEvent, "eventType" | "movie" | "shows">,
+  sub: Pick<
+    SubscriberRecord,
+    "preferredBranchIds" | "highAlertDates" | "highAlertMovieIds"
+  >,
+  todayDhaka?: string
+): ShowRecord[] {
+  if (event.eventType === "new_coming_soon" || event.shows.length === 0) {
+    return [];
+  }
+
+  const dates = (sub.highAlertDates ?? []).filter(
+    (d) => !todayDhaka || d >= todayDhaka
+  );
+  const movies = sub.highAlertMovieIds ?? [];
+  if (dates.length === 0 && movies.length === 0) {
+    return [];
+  }
+
+  if (movies.length > 0 && !movies.includes(event.movie.id)) {
+    return [];
+  }
+
+  const dateSet = dates.length > 0 ? new Set(dates) : null;
+  const branchSet =
+    sub.preferredBranchIds.length > 0 ? new Set(sub.preferredBranchIds) : null;
+
+  return event.shows.filter(
+    (s) =>
+      (!branchSet || branchSet.has(s.venueId)) &&
+      (!dateSet || dateSet.has(s.showDate))
+  );
 }
 
 export function hasActiveExtraFilters(

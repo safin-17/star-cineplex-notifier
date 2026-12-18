@@ -22,14 +22,25 @@ export interface ExternalAlertEnv {
 
 export type EmailProviderType = "gmail_webhook" | "resend" | "brevo";
 
+export interface WhatsAppCredentials {
+  phone: string;
+  apikey: string;
+}
+
 export interface ExternalNotifier {
+  canSendEmail(): boolean;
   isEmailConfigured(): boolean;
   getEmailProvider(): EmailProviderType | null;
   isWhatsAppConfigured(): boolean;
-  sendEmailEvent(event: DetectedEvent): Promise<void>;
-  sendWhatsAppEvent(event: DetectedEvent): Promise<void>;
-  sendTestEmail(): Promise<void>;
-  sendTestWhatsApp(): Promise<void>;
+  getDefaultEmailTo(): string | null;
+  getDefaultWhatsApp(): WhatsAppCredentials | null;
+  sendEmailEvent(event: DetectedEvent, toEmail?: string): Promise<void>;
+  sendWhatsAppEvent(
+    event: DetectedEvent,
+    creds?: WhatsAppCredentials
+  ): Promise<void>;
+  sendTestEmail(toEmail?: string): Promise<void>;
+  sendTestWhatsApp(creds?: WhatsAppCredentials): Promise<void>;
 }
 
 function escapeHtmlBasic(input: string): string {
@@ -61,7 +72,8 @@ export function formatEmailAlert(event: DetectedEvent): {
 } {
   const sorted = sortShows(event.shows, event.venuesById);
   const dates = Array.from(new Set(sorted.map((s) => formatAlertDateLabel(s.showDate))));
-  const subject = `🎟 ${event.movie.titleEn} — ${sorted.length} show${sorted.length === 1 ? "" : "s"} open (${dates.join(", ")})`;
+  const prefix = event.isHighAlert ? "🚨 HIGH ALERT: " : "🎟 ";
+  const subject = `${prefix}${event.movie.titleEn} — ${sorted.length} show${sorted.length === 1 ? "" : "s"} open (${dates.join(", ")})`;
 
   const byDate = new Map<string, Map<string, ShowRecord[]>>();
   for (const s of sorted) {
@@ -132,7 +144,7 @@ export function formatEmailAlert(event: DetectedEvent): {
 export function formatWhatsAppAlert(event: DetectedEvent): string {
   const sorted = sortShows(event.shows, event.venuesById);
   const lines: string[] = [
-    `🎟 *BOOKING OPEN*`,
+    event.isHighAlert ? `🚨 *HIGH ALERT · BOOKING OPEN*` : `🎟 *BOOKING OPEN*`,
     `🎬 *${event.movie.titleEn}* (${sorted.length} show${sorted.length === 1 ? "" : "s"})`,
     ""
   ];
@@ -191,9 +203,6 @@ export class ExternalAlertClient implements ExternalNotifier {
   }
 
   getEmailProvider(): EmailProviderType | null {
-    if (!this.env.ALERT_EMAIL_TO) {
-      return null;
-    }
     if (this.env.EMAIL_WEBHOOK_URL) {
       return "gmail_webhook";
     }
@@ -206,21 +215,42 @@ export class ExternalAlertClient implements ExternalNotifier {
     return null;
   }
 
-  isEmailConfigured(): boolean {
+  canSendEmail(): boolean {
     return this.getEmailProvider() !== null;
+  }
+
+  isEmailConfigured(): boolean {
+    return this.canSendEmail() && Boolean(this.env.ALERT_EMAIL_TO);
+  }
+
+  getDefaultEmailTo(): string | null {
+    return this.env.ALERT_EMAIL_TO?.trim() || null;
   }
 
   isWhatsAppConfigured(): boolean {
     return Boolean(this.env.CALLMEBOT_PHONE && this.env.CALLMEBOT_APIKEY);
   }
 
-  private async sendEmailPayload(payload: {
-    subject: string;
-    html: string;
-    text: string;
-  }): Promise<void> {
+  getDefaultWhatsApp(): WhatsAppCredentials | null {
+    if (!this.env.CALLMEBOT_PHONE || !this.env.CALLMEBOT_APIKEY) {
+      return null;
+    }
+    return {
+      phone: this.env.CALLMEBOT_PHONE,
+      apikey: this.env.CALLMEBOT_APIKEY
+    };
+  }
+
+  private async sendEmailPayload(
+    payload: {
+      subject: string;
+      html: string;
+      text: string;
+    },
+    toOverride?: string
+  ): Promise<void> {
     const provider = this.getEmailProvider();
-    const to = this.env.ALERT_EMAIL_TO;
+    const to = (toOverride ?? this.env.ALERT_EMAIL_TO ?? "").trim();
     if (!provider || !to) {
       throw new Error("Email delivery is not configured");
     }
@@ -296,14 +326,18 @@ export class ExternalAlertClient implements ExternalNotifier {
     }
   }
 
-  private async sendWhatsAppText(text: string): Promise<void> {
-    if (!this.isWhatsAppConfigured()) {
+  private async sendWhatsAppText(
+    text: string,
+    credsOverride?: WhatsAppCredentials
+  ): Promise<void> {
+    const creds = credsOverride ?? this.getDefaultWhatsApp();
+    if (!creds?.phone || !creds?.apikey) {
       throw new Error("WhatsApp CallMeBot is not configured");
     }
     const url =
-      `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(this.env.CALLMEBOT_PHONE!)}` +
+      `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(creds.phone)}` +
       `&text=${encodeURIComponent(text)}` +
-      `&apikey=${encodeURIComponent(this.env.CALLMEBOT_APIKEY!)}`;
+      `&apikey=${encodeURIComponent(creds.apikey)}`;
     const res = await this.fetchFn(url, {
       method: "GET",
       signal: AbortSignal.timeout(this.timeoutMs)
@@ -314,25 +348,32 @@ export class ExternalAlertClient implements ExternalNotifier {
     }
   }
 
-  async sendEmailEvent(event: DetectedEvent): Promise<void> {
-    await this.sendEmailPayload(formatEmailAlert(event));
+  async sendEmailEvent(event: DetectedEvent, toEmail?: string): Promise<void> {
+    await this.sendEmailPayload(formatEmailAlert(event), toEmail);
   }
 
-  async sendWhatsAppEvent(event: DetectedEvent): Promise<void> {
-    await this.sendWhatsAppText(formatWhatsAppAlert(event));
+  async sendWhatsAppEvent(
+    event: DetectedEvent,
+    creds?: WhatsAppCredentials
+  ): Promise<void> {
+    await this.sendWhatsAppText(formatWhatsAppAlert(event), creds);
   }
 
-  async sendTestEmail(): Promise<void> {
-    await this.sendEmailPayload({
-      subject: "✅ Star Cineplex Notifier — Email Test",
-      html: `<div style="font-family:sans-serif;padding:16px;background:#09090b;color:#e4e4e7;border-radius:10px;"><h3 style="color:#10b981;margin-top:0;">✅ Email Alerts Connected</h3><p>Your Star Cineplex Notifier will send specific-day ticket alerts to this email address.</p></div>`,
-      text: "✅ Star Cineplex Notifier: Email alerts are connected and ready for your selected dates."
-    });
+  async sendTestEmail(toEmail?: string): Promise<void> {
+    await this.sendEmailPayload(
+      {
+        subject: "✅ Star Cineplex Notifier — Email Test",
+        html: `<div style="font-family:sans-serif;padding:16px;background:#09090b;color:#e4e4e7;border-radius:10px;"><h3 style="color:#10b981;margin-top:0;">✅ Email Alerts Connected</h3><p>Your Star Cineplex Notifier will send your chosen High Alerts to this email address.</p></div>`,
+        text: "✅ Star Cineplex Notifier: Email alerts are connected and ready for your chosen High Alerts."
+      },
+      toEmail
+    );
   }
 
-  async sendTestWhatsApp(): Promise<void> {
+  async sendTestWhatsApp(creds?: WhatsAppCredentials): Promise<void> {
     await this.sendWhatsAppText(
-      "✅ *Star Cineplex Notifier*\nWhatsApp alerts are connected and ready for your selected dates!"
+      "✅ *Star Cineplex Notifier*\nWhatsApp alerts are connected and ready for your chosen High Alerts!",
+      creds
     );
   }
 }

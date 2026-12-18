@@ -270,7 +270,7 @@ export async function handleApiRequest(
       venues,
       telegramConfigured,
       external: {
-        emailConfigured: external?.isEmailConfigured() ?? false,
+        emailConfigured: external?.canSendEmail() ?? false,
         emailProvider: external?.getEmailProvider() ?? null,
         whatsappConfigured: external?.isWhatsAppConfigured() ?? false
       }

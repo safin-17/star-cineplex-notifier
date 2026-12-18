@@ -8,6 +8,7 @@ import {
 import type { ExternalNotifier } from "../core/external-alerts.js";
 import {
   describeAlertDayFilter,
+  isValidEmail,
   matchesSubscriberShowFilters
 } from "../core/filters.js";
 import type { KicholeClient } from "../core/kichole.js";
@@ -26,9 +27,11 @@ import {
   formatAlertDaysMessage,
   formatBranchesMessage,
   formatComingSoonMessage,
-  formatExternalAlertsMessage,
   formatFiltersMessage,
   formatHelpMessage,
+  formatHighAlertDatesPicker,
+  formatHighAlertMoviesPicker,
+  formatHighAlertsHubMessage,
   formatMovieInfoMessage,
   formatMovieShowtimesMessage,
   formatNowShowingMessage,
@@ -192,6 +195,11 @@ async function ensureSubscriber(
     maxPriceBdt: null,
     alertDisabledDates: [],
     alertAllowedDates: [],
+    alertEmail: null,
+    whatsappPhone: null,
+    whatsappApiKey: null,
+    highAlertDates: [],
+    highAlertMovieIds: [],
     notifyComingSoon: true,
     notifyNewShowtime: true,
     notifyReopened: true,
@@ -232,6 +240,11 @@ export async function handleTelegramUpdate(
         maxPriceBdt: existing?.maxPriceBdt ?? null,
         alertDisabledDates: existing?.alertDisabledDates ?? [],
         alertAllowedDates: existing?.alertAllowedDates ?? [],
+        alertEmail: existing?.alertEmail ?? null,
+        whatsappPhone: existing?.whatsappPhone ?? null,
+        whatsappApiKey: existing?.whatsappApiKey ?? null,
+        highAlertDates: existing?.highAlertDates ?? [],
+        highAlertMovieIds: existing?.highAlertMovieIds ?? [],
         notifyComingSoon: existing?.notifyComingSoon ?? true,
         notifyNewShowtime: existing?.notifyNewShowtime ?? true,
         notifyReopened: existing?.notifyReopened ?? true,
@@ -764,91 +777,183 @@ export async function handleTelegramUpdate(
     }
 
     if (
+      data === "nav:highalerts" ||
       data === "nav:extalerts" ||
-      data === "ext:email:toggle" ||
-      data === "ext:wa:toggle" ||
-      data === "ext:clear" ||
-      data === "ext:test:email" ||
-      data === "ext:test:wa" ||
-      data.startsWith("extd:")
+      data === "ha:movies" ||
+      data === "ha:dates" ||
+      data === "ha:clear" ||
+      data === "ha:test:email" ||
+      data === "ha:test:wa" ||
+      data.startsWith("ham:") ||
+      data.startsWith("had:")
     ) {
-      if (!isOwner) {
-        await telegram.answerCallbackQuery(
-          cb.id,
-          "Only the bot owner can configure Email & WhatsApp alerts."
-        );
-        return { handled: true, action: "ext:denied" };
-      }
-
-      let settings = await storage.getSettings();
+      const [settings, movies, shows] = await Promise.all([
+        storage.getSettings(),
+        storage.getMovies(),
+        storage.getShows()
+      ]);
+      let sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const todayDhaka = getDhakaDateString(nowUtcMs, 0);
       let cbNote: string | undefined;
 
-      if (data === "ext:email:toggle") {
-        settings = await storage.updateSettings({
-          emailAlertsEnabled: !settings.emailAlertsEnabled
+      if (data === "ha:movies") {
+        const view = formatHighAlertMoviesPicker({
+          subscriber: sub,
+          movies,
+          shows,
+          nowUtcMs
         });
-        cbNote = settings.emailAlertsEnabled ? "Email alerts ON" : "Email alerts OFF";
-      } else if (data === "ext:wa:toggle") {
-        settings = await storage.updateSettings({
-          whatsappAlertsEnabled: !settings.whatsappAlertsEnabled
+        await telegram.answerCallbackQuery(cb.id);
+        await safeEditMessage(
+          telegram,
+          chatId,
+          messageId,
+          view.text,
+          view.inlineKeyboard
+        );
+        return { handled: true, action: data };
+      }
+
+      if (data === "ha:dates") {
+        const view = formatHighAlertDatesPicker({ subscriber: sub, nowUtcMs });
+        await telegram.answerCallbackQuery(cb.id);
+        await safeEditMessage(
+          telegram,
+          chatId,
+          messageId,
+          view.text,
+          view.inlineKeyboard
+        );
+        return { handled: true, action: data };
+      }
+
+      if (data.startsWith("ham:")) {
+        const movieId = data.slice("ham:".length).trim();
+        const set = new Set(sub.highAlertMovieIds ?? []);
+        if (set.has(movieId)) {
+          set.delete(movieId);
+          cbNote = "Removed from High Alerts";
+        } else {
+          set.add(movieId);
+          cbNote = "Added to High Alerts!";
+        }
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            highAlertMovieIds: Array.from(set),
+            updatedAt: nowIso
+          })) ?? sub;
+        const view = formatHighAlertMoviesPicker({
+          subscriber: sub,
+          movies,
+          shows,
+          nowUtcMs
         });
-        cbNote = settings.whatsappAlertsEnabled
-          ? "WhatsApp alerts ON"
-          : "WhatsApp alerts OFF";
-      } else if (data === "ext:clear") {
-        settings = await storage.updateSettings({ externalAlertDates: [] });
-        cbNote = "Cleared external target dates";
-      } else if (data.startsWith("extd:")) {
-        const targetDate = data.slice("extd:".length).trim();
+        await telegram.answerCallbackQuery(cb.id, cbNote);
+        await safeEditMessage(
+          telegram,
+          chatId,
+          messageId,
+          view.text,
+          view.inlineKeyboard
+        );
+        return { handled: true, action: data };
+      }
+
+      if (data.startsWith("had:")) {
+        const targetDate = data.slice("had:".length).trim();
         const set = new Set(
-          (settings.externalAlertDates ?? []).filter((d) => d >= todayDhaka)
+          (sub.highAlertDates ?? []).filter((d) => d >= todayDhaka)
         );
         if (set.has(targetDate)) {
           set.delete(targetDate);
           cbNote = `Removed ${formatAlertDateLabel(targetDate)}`;
         } else {
           set.add(targetDate);
-          cbNote = `Added ${formatAlertDateLabel(targetDate)}`;
+          cbNote = `High Alert set for ${formatAlertDateLabel(targetDate)}!`;
         }
-        settings = await storage.updateSettings({
-          externalAlertDates: Array.from(set).sort()
-        });
-      } else if (data === "ext:test:email") {
-        if (!external || !external.isEmailConfigured()) {
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            highAlertDates: Array.from(set).sort(),
+            updatedAt: nowIso
+          })) ?? sub;
+        const view = formatHighAlertDatesPicker({ subscriber: sub, nowUtcMs });
+        await telegram.answerCallbackQuery(cb.id, cbNote);
+        await safeEditMessage(
+          telegram,
+          chatId,
+          messageId,
+          view.text,
+          view.inlineKeyboard
+        );
+        return { handled: true, action: data };
+      }
+
+      if (data === "ha:clear") {
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            highAlertDates: [],
+            highAlertMovieIds: [],
+            updatedAt: nowIso
+          })) ?? sub;
+        cbNote = "Cleared High Alerts";
+      } else if (data === "ha:test:email") {
+        const toEmail =
+          sub.alertEmail ||
+          (isOwner ? external?.getDefaultEmailTo() ?? null : null);
+        if (!toEmail) {
           await telegram.answerCallbackQuery(
             cb.id,
-            "Configure EMAIL_WEBHOOK_URL or RESEND_API_KEY + ALERT_EMAIL_TO secrets first."
+            "Set your email first with /myemail you@gmail.com"
+          );
+          return { handled: true, action: data };
+        }
+        if (!external || !external.canSendEmail()) {
+          await telegram.answerCallbackQuery(
+            cb.id,
+            "Email sender not configured on server yet."
           );
           return { handled: true, action: data };
         }
         try {
-          await external.sendTestEmail();
-          cbNote = "Test email sent!";
+          await external.sendTestEmail(toEmail);
+          cbNote = `Test email sent to ${toEmail}!`;
         } catch (err) {
-          cbNote = `Email failed: ${err instanceof Error ? err.message.slice(0, 80) : "Error"}`;
+          cbNote = `Email failed: ${err instanceof Error ? err.message.slice(0, 70) : "Error"}`;
         }
-      } else if (data === "ext:test:wa") {
-        if (!external || !external.isWhatsAppConfigured()) {
+      } else if (data === "ha:test:wa") {
+        const waCreds =
+          sub.whatsappPhone && sub.whatsappApiKey
+            ? { phone: sub.whatsappPhone, apikey: sub.whatsappApiKey }
+            : isOwner
+              ? external?.getDefaultWhatsApp() ?? null
+              : null;
+        if (!waCreds) {
           await telegram.answerCallbackQuery(
             cb.id,
-            "Configure CALLMEBOT_PHONE + CALLMEBOT_APIKEY secrets first."
+            "DM @MoviePagluu_bot /mywhatsapp <phone> <apikey> first."
           );
           return { handled: true, action: data };
         }
+        if (!external) {
+          await telegram.answerCallbackQuery(cb.id, "WhatsApp client unavailable.");
+          return { handled: true, action: data };
+        }
         try {
-          await external.sendTestWhatsApp();
+          await external.sendTestWhatsApp(waCreds);
           cbNote = "Test WhatsApp sent!";
         } catch (err) {
-          cbNote = `WhatsApp failed: ${err instanceof Error ? err.message.slice(0, 80) : "Error"}`;
+          cbNote = `WhatsApp failed: ${err instanceof Error ? err.message.slice(0, 70) : "Error"}`;
         }
       }
 
-      const view = formatExternalAlertsMessage({
-        settings,
-        emailConfigured: external?.isEmailConfigured() ?? false,
+      const view = formatHighAlertsHubMessage({
+        subscriber: sub,
+        movies,
+        emailBackendReady: external?.canSendEmail() ?? false,
         emailProvider: external?.getEmailProvider() ?? null,
-        whatsappConfigured: external?.isWhatsAppConfigured() ?? false,
+        defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,
+        hasDefaultOwnerWa: external?.isWhatsAppConfigured() ?? false,
+        isOwner,
         nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id, cbNote);
@@ -1169,6 +1274,11 @@ export async function handleTelegramUpdate(
         maxPriceBdt: existing?.maxPriceBdt ?? null,
         alertDisabledDates: existing?.alertDisabledDates ?? [],
         alertAllowedDates: existing?.alertAllowedDates ?? [],
+        alertEmail: existing?.alertEmail ?? null,
+        whatsappPhone: existing?.whatsappPhone ?? null,
+        whatsappApiKey: existing?.whatsappApiKey ?? null,
+        highAlertDates: existing?.highAlertDates ?? [],
+        highAlertMovieIds: existing?.highAlertMovieIds ?? [],
         notifyComingSoon: existing?.notifyComingSoon ?? true,
         notifyNewShowtime: existing?.notifyNewShowtime ?? true,
         notifyReopened: existing?.notifyReopened ?? true,
@@ -1456,24 +1566,190 @@ export async function handleTelegramUpdate(
       return { handled: true, action: "/alertdays:updated" };
     }
 
+    case "/myemail":
+    case "/setemail": {
+      const settings = await storage.getSettings();
+      let sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const raw = args[0]?.trim() ?? "";
+
+      if (!raw) {
+        const current = sub.alertEmail
+          ? `<b>${escapeHtml(sub.alertEmail)}</b>`
+          : "<i>Not set</i>";
+        await telegram.sendMessage(
+          `📧 <b>Personal High-Alert Email</b>\n━━━━━━━━━━━━━━\nCurrent: ${current}\n\n• Set: <code>/myemail you@gmail.com</code>\n• Remove: <code>/myemail off</code>\n\n<i>Only your chosen High Alerts (/highalerts) are sent to email; all normal alerts stay in Telegram.</i>`,
+          {
+            chatId,
+            inlineKeyboard: [
+              [
+                { text: "🚨 High Alerts", callback_data: "nav:highalerts" },
+                ...(sub.alertEmail
+                  ? [{ text: "🧪 Test Email", callback_data: "ha:test:email" }]
+                  : [])
+              ]
+            ]
+          }
+        );
+        return { handled: true, action: "/myemail" };
+      }
+
+      const low = raw.toLowerCase();
+      if (low === "off" || low === "clear" || low === "remove" || low === "none") {
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            alertEmail: null,
+            updatedAt: nowIso
+          })) ?? sub;
+        await telegram.sendMessage(
+          "🔕 <b>Removed your email from High Alerts.</b>",
+          {
+            chatId,
+            inlineKeyboard: [
+              [{ text: "🚨 High Alerts", callback_data: "nav:highalerts" }]
+            ]
+          }
+        );
+        return { handled: true, action: "/myemail:off" };
+      }
+
+      if (!isValidEmail(raw)) {
+        await telegram.sendMessage(
+          "❌ Invalid email address. Example: <code>/myemail name@gmail.com</code>",
+          { chatId }
+        );
+        return { handled: true, action: "/myemail:invalid" };
+      }
+
+      sub =
+        (await storage.updateSubscriber(chatId, {
+          alertEmail: raw,
+          isActive: true,
+          updatedAt: nowIso
+        })) ?? sub;
+      await telegram.sendMessage(
+        `✅ <b>Email saved:</b> <code>${escapeHtml(raw)}</code>\n\nNow choose which movies or dates should trigger High Alerts:`,
+        {
+          chatId,
+          inlineKeyboard: [
+            [
+              { text: "🚨 Pick High Alerts", callback_data: "nav:highalerts" },
+              { text: "🧪 Test Email", callback_data: "ha:test:email" }
+            ]
+          ]
+        }
+      );
+      return { handled: true, action: "/myemail:set" };
+    }
+
+    case "/mywhatsapp":
+    case "/setwhatsapp": {
+      const settings = await storage.getSettings();
+      let sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const chatType = (chat.type ?? "private").toLowerCase();
+      const first = args[0]?.trim().toLowerCase() ?? "";
+
+      if (first === "off" || first === "clear" || first === "remove") {
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            whatsappPhone: null,
+            whatsappApiKey: null,
+            updatedAt: nowIso
+          })) ?? sub;
+        await telegram.sendMessage(
+          "🔕 <b>Removed your WhatsApp from High Alerts.</b>",
+          {
+            chatId,
+            inlineKeyboard: [
+              [{ text: "🚨 High Alerts", callback_data: "nav:highalerts" }]
+            ]
+          }
+        );
+        return { handled: true, action: "/mywhatsapp:off" };
+      }
+
+      if (chatType === "group" || chatType === "supergroup") {
+        await telegram.sendMessage(
+          "🔒 For privacy, please DM me directly to set your personal WhatsApp number &amp; CallMeBot API key:\n<code>/mywhatsapp 8801XXXXXXXXX &lt;apikey&gt;</code>",
+          { chatId }
+        );
+        return { handled: true, action: "/mywhatsapp:group_denied" };
+      }
+
+      if (args.length < 2) {
+        const current =
+          sub.whatsappPhone && sub.whatsappApiKey
+            ? `<b>${escapeHtml(sub.whatsappPhone)}</b>`
+            : "<i>Not set</i>";
+        await telegram.sendMessage(
+          `💬 <b>Personal High-Alert WhatsApp (CallMeBot Free)</b>\n━━━━━━━━━━━━━━\nCurrent: ${current}\n\n• Set: <code>/mywhatsapp 8801XXXXXXXXX &lt;apikey&gt;</code>\n• Remove: <code>/mywhatsapp off</code>`,
+          {
+            chatId,
+            inlineKeyboard: [
+              [
+                { text: "🚨 High Alerts", callback_data: "nav:highalerts" },
+                ...(sub.whatsappPhone && sub.whatsappApiKey
+                  ? [{ text: "🧪 Test WhatsApp", callback_data: "ha:test:wa" }]
+                  : [])
+              ]
+            ]
+          }
+        );
+        return { handled: true, action: "/mywhatsapp" };
+      }
+
+      const phone = args[0]!.replace(/[^0-9]/g, "");
+      const apikey = args[1]!.trim();
+      if (phone.length < 10 || apikey.length < 4) {
+        await telegram.sendMessage(
+          "❌ Usage: <code>/mywhatsapp 8801XXXXXXXXX &lt;apikey&gt;</code>",
+          { chatId }
+        );
+        return { handled: true, action: "/mywhatsapp:invalid" };
+      }
+
+      sub =
+        (await storage.updateSubscriber(chatId, {
+          whatsappPhone: phone,
+          whatsappApiKey: apikey,
+          isActive: true,
+          updatedAt: nowIso
+        })) ?? sub;
+      await telegram.sendMessage(
+        `✅ <b>WhatsApp saved:</b> <code>${escapeHtml(phone)}</code>\n\nOnly your chosen High Alerts (/highalerts) will be sent to WhatsApp.`,
+        {
+          chatId,
+          inlineKeyboard: [
+            [
+              { text: "🚨 Pick High Alerts", callback_data: "nav:highalerts" },
+              { text: "🧪 Test WhatsApp", callback_data: "ha:test:wa" }
+            ]
+          ]
+        }
+      );
+      return { handled: true, action: "/mywhatsapp:set" };
+    }
+
+    case "/highalerts":
+    case "/highalert":
     case "/extalert":
     case "/emailalert":
     case "/whatsappalert": {
-      if (!isOwner) {
-        await telegram.sendMessage(
-          "🔒 Only the bot owner can configure Email & WhatsApp alerts.",
-          { chatId }
-        );
-        return { handled: true, action: "/extalert:denied" };
-      }
-
-      let settings = await storage.getSettings();
+      const [settings, movies] = await Promise.all([
+        storage.getSettings(),
+        storage.getMovies()
+      ]);
+      let sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const todayDhaka = getDhakaDateString(nowUtcMs, 0);
 
       if (args.length > 0) {
         const first = args[0]!.toLowerCase();
         if (first === "clear" || first === "off" || first === "reset") {
-          settings = await storage.updateSettings({ externalAlertDates: [] });
+          sub =
+            (await storage.updateSubscriber(chatId, {
+              highAlertDates: [],
+              highAlertMovieIds: [],
+              updatedAt: nowIso
+            })) ?? sub;
         } else {
           const parsed = args
             .map((t) =>
@@ -1487,27 +1763,34 @@ export async function handleTelegramUpdate(
           if (parsed.length > 0) {
             const nextDates = Array.from(
               new Set([
-                ...(settings.externalAlertDates ?? []).filter((d) => d >= todayDhaka),
+                ...(sub.highAlertDates ?? []).filter((d) => d >= todayDhaka),
                 ...parsed
               ])
             ).sort();
-            settings = await storage.updateSettings({ externalAlertDates: nextDates });
+            sub =
+              (await storage.updateSubscriber(chatId, {
+                highAlertDates: nextDates,
+                updatedAt: nowIso
+              })) ?? sub;
           }
         }
       }
 
-      const view = formatExternalAlertsMessage({
-        settings,
-        emailConfigured: external?.isEmailConfigured() ?? false,
+      const view = formatHighAlertsHubMessage({
+        subscriber: sub,
+        movies,
+        emailBackendReady: external?.canSendEmail() ?? false,
         emailProvider: external?.getEmailProvider() ?? null,
-        whatsappConfigured: external?.isWhatsAppConfigured() ?? false,
+        defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,
+        hasDefaultOwnerWa: external?.isWhatsAppConfigured() ?? false,
+        isOwner,
         nowUtcMs
       });
       await telegram.sendMessage(view.text, {
         chatId,
         inlineKeyboard: view.inlineKeyboard
       });
-      return { handled: true, action: "/extalert" };
+      return { handled: true, action: "/highalerts" };
     }
 
     case "/settings": {

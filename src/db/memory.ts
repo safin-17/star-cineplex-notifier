@@ -207,7 +207,9 @@ export class InMemoryStorageAdapter implements StorageAdapter {
           preferredBranchIds: [...s.preferredBranchIds],
           watchlistMovieIds: [...s.watchlistMovieIds],
           alertDisabledDates: [...s.alertDisabledDates],
-          alertAllowedDates: [...s.alertAllowedDates]
+          alertAllowedDates: [...s.alertAllowedDates],
+          highAlertDates: [...s.highAlertDates],
+          highAlertMovieIds: [...s.highAlertMovieIds]
         }
       : null;
   }
@@ -220,7 +222,9 @@ export class InMemoryStorageAdapter implements StorageAdapter {
         preferredBranchIds: [...s.preferredBranchIds],
         watchlistMovieIds: [...s.watchlistMovieIds],
         alertDisabledDates: [...s.alertDisabledDates],
-        alertAllowedDates: [...s.alertAllowedDates]
+        alertAllowedDates: [...s.alertAllowedDates],
+        highAlertDates: [...s.highAlertDates],
+        highAlertMovieIds: [...s.highAlertMovieIds]
       }));
   }
 
@@ -237,6 +241,11 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       maxPriceBdt: sub.maxPriceBdt ?? null,
       alertDisabledDates: [...(sub.alertDisabledDates ?? [])],
       alertAllowedDates: [...(sub.alertAllowedDates ?? [])],
+      alertEmail: sub.alertEmail ?? null,
+      whatsappPhone: sub.whatsappPhone ?? null,
+      whatsappApiKey: sub.whatsappApiKey ?? null,
+      highAlertDates: [...(sub.highAlertDates ?? [])],
+      highAlertMovieIds: [...(sub.highAlertMovieIds ?? [])],
       preferredSeatCount: Math.min(6, Math.max(1, Math.trunc(sub.preferredSeatCount)))
     };
     this.subscribers.set(copy.chatId, copy);
@@ -245,7 +254,9 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       preferredBranchIds: [...copy.preferredBranchIds],
       watchlistMovieIds: [...copy.watchlistMovieIds],
       alertDisabledDates: [...copy.alertDisabledDates],
-      alertAllowedDates: [...copy.alertAllowedDates]
+      alertAllowedDates: [...copy.alertAllowedDates],
+      highAlertDates: [...copy.highAlertDates],
+      highAlertMovieIds: [...copy.highAlertMovieIds]
     };
   }
 
@@ -271,6 +282,12 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       alertAllowedDates: patch.alertAllowedDates
         ? [...patch.alertAllowedDates]
         : existing.alertAllowedDates,
+      highAlertDates: patch.highAlertDates
+        ? [...patch.highAlertDates]
+        : existing.highAlertDates,
+      highAlertMovieIds: patch.highAlertMovieIds
+        ? [...patch.highAlertMovieIds]
+        : existing.highAlertMovieIds,
       updatedAt: patch.updatedAt ?? new Date().toISOString()
     });
   }

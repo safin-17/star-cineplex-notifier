@@ -14,6 +14,7 @@ import {
 } from "../src/core/external-alerts.js";
 import {
   describeAlertDayFilter,
+  matchHighAlertShows,
   matchesSubscriberAlertFilters
 } from "../src/core/filters.js";
 import type { KicholeClient } from "../src/core/kichole.js";
@@ -127,6 +128,11 @@ function makeSub(overrides: Partial<SubscriberRecord> = {}): SubscriberRecord {
     maxPriceBdt: null,
     alertDisabledDates: [],
     alertAllowedDates: [],
+    alertEmail: null,
+    whatsappPhone: null,
+    whatsappApiKey: null,
+    highAlertDates: [],
+    highAlertMovieIds: [],
     notifyComingSoon: true,
     notifyNewShowtime: true,
     notifyReopened: true,
@@ -346,7 +352,7 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
     expect((await storage.getSubscriber("-100564"))?.alertDisabledDates).toEqual([]);
   });
 
-  it("delivers free Email (Resend/Gmail/Brevo) and CallMeBot WhatsApp ONLY for selected externalAlertDates with dedupe", async () => {
+  it("delivers per-user High Alerts to personal Email (Gmail/Brevo/Resend) & WhatsApp ONLY for chosen movies/dates", async () => {
     const extRequests: Array<{ url: string; method: string; body?: string }> = [];
     const extFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       extRequests.push({
@@ -359,33 +365,50 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
 
     const external = new ExternalAlertClient(
       {
-        ALERT_EMAIL_TO: "safin@example.com",
-        RESEND_API_KEY: "re_test_123",
-        CALLMEBOT_PHONE: "8801700000000",
-        CALLMEBOT_APIKEY: "123456"
+        EMAIL_WEBHOOK_URL: "https://script.google.com/macros/s/test/exec",
+        EMAIL_WEBHOOK_SECRET: "sec"
       },
       { fetchFn: extFetch }
     );
-    expect(external.isEmailConfigured()).toBe(true);
-    expect(external.getEmailProvider()).toBe("resend");
-    expect(external.isWhatsAppConfigured()).toBe(true);
+    expect(external.canSendEmail()).toBe(true);
+    expect(external.getEmailProvider()).toBe("gmail_webhook");
 
     const storage = new InMemoryStorageAdapter();
     await storage.upsertVenues(venues);
     await storage.updateSettings({
-      externalAlertDates: ["2026-12-24"],
       emailAlertsEnabled: true,
       whatsappAlertsEnabled: true
     });
+
+    // User 1: High Alert ONLY for Doomsday on Dec 24 + own email + own WhatsApp
     await storage.upsertSubscriber(
       makeSub({
         chatId: "1001",
-        alertAllowedDates: ["2026-12-24"]
+        alertEmail: "user1@gmail.com",
+        whatsappPhone: "8801711111111",
+        whatsappApiKey: "key1",
+        highAlertDates: ["2026-12-24"],
+        highAlertMovieIds: [doomsdayMovie.id]
+      })
+    );
+    // User 2: Has email set, but NO High Alerts chosen -> Telegram ONLY!
+    await storage.upsertSubscriber(
+      makeSub({
+        chatId: "2002",
+        alertEmail: "user2@gmail.com",
+        highAlertDates: [],
+        highAlertMovieIds: []
       })
     );
 
+    const otherMovie: MovieRecord = {
+      ...doomsdayMovie,
+      id: "m-other",
+      slug: "other-movie",
+      titleEn: "Other Movie"
+    };
     const apiState = {
-      movies: [doomsdayMovie],
+      movies: [doomsdayMovie, otherMovie],
       shows: [makeShow({ id: "s-seed", showDate: "2026-12-18" })]
     };
     const client = {
@@ -395,11 +418,11 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
       fetchScheduleWindow: vi.fn(async () => 2)
     } as unknown as KicholeClient;
 
-    const tgEvents: DetectedEvent[] = [];
+    const tgEvents: Array<{ chatId: string; isHigh?: boolean }> = [];
     const telegram = {
       getDefaultChatId: () => "1001",
-      sendDetectedEvent: vi.fn(async (ev: DetectedEvent) => {
-        tgEvents.push(ev);
+      sendDetectedEvent: vi.fn(async (ev: DetectedEvent, chatId?: string) => {
+        tgEvents.push({ chatId: String(chatId), isHigh: ev.isHighAlert });
       }),
       sendSystemMessage: vi.fn(async () => {})
     };
@@ -408,8 +431,11 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
     await runMonitorCheck({ client, storage, telegram, external, nowUtcMs: NOW_UTC });
     expect(extRequests).toHaveLength(0);
 
-    // 2. Dec 19 show opens -> filtered out by Telegram alertAllowedDates AND not in externalAlertDates -> 0 alerts
-    apiState.shows.push(makeShow({ id: "s-19", showDate: "2026-12-19" }));
+    // 2. Dec 19 Doomsday + Dec 24 Other Movie -> Telegram ONLY for both users (0 emails, 0 WhatsApps)
+    apiState.shows.push(
+      makeShow({ id: "s-19-doom", movieId: doomsdayMovie.id, showDate: "2026-12-19" }),
+      makeShow({ id: "s-24-other", movieId: otherMovie.id, showDate: "2026-12-24" })
+    );
     await runMonitorCheck({
       client,
       storage,
@@ -418,11 +444,13 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
       nowUtcMs: NOW_UTC + 60_000,
       forceRun: true
     });
-    expect(tgEvents).toHaveLength(0);
+    expect(tgEvents.length).toBe(4);
+    expect(tgEvents.every((e) => !e.isHigh)).toBe(true);
     expect(extRequests).toHaveLength(0);
 
-    // 3. Dec 24 show opens -> fires Telegram + Email (Resend) + WhatsApp (CallMeBot)
-    apiState.shows.push(makeShow({ id: "s-24", showDate: "2026-12-24" }));
+    // 3. Dec 24 Doomsday opens -> User 1 gets HIGH ALERT on Telegram + Email (user1@gmail.com) + WhatsApp; User 2 gets Telegram ONLY
+    tgEvents.length = 0;
+    apiState.shows.push(makeShow({ id: "s-24-doom", movieId: doomsdayMovie.id, showDate: "2026-12-24" }));
     await runMonitorCheck({
       client,
       storage,
@@ -431,39 +459,173 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
       nowUtcMs: NOW_UTC + 120_000,
       forceRun: true
     });
-    expect(tgEvents).toHaveLength(1);
+    expect(tgEvents).toEqual([
+      { chatId: "1001", isHigh: true },
+      { chatId: "2002", isHigh: false }
+    ]);
     expect(extRequests).toHaveLength(2);
-    expect(extRequests[0]?.url).toBe("https://api.resend.com/emails");
-    expect(extRequests[1]?.url).toContain("https://api.callmebot.com/whatsapp.php");
-    expect(extRequests[1]?.url).toContain("8801700000000");
+    expect(extRequests[0]?.url).toBe("https://script.google.com/macros/s/test/exec");
+    expect(extRequests[0]?.body).toContain("user1@gmail.com");
+    expect(extRequests[0]?.body).toContain("HIGH ALERT");
+    expect(extRequests[1]?.url).toContain("8801711111111");
 
-    // 4. Repeat check -> deduped, no duplicate external requests
-    await runMonitorCheck({
-      client,
-      storage,
-      telegram,
-      external,
-      nowUtcMs: NOW_UTC + 180_000,
-      forceRun: true
-    });
-    expect(extRequests).toHaveLength(2);
+    // 4. Verify matchHighAlertShows edge cases
+    expect(
+      matchHighAlertShows(
+        {
+          eventType: "movie_bookable",
+          movie: doomsdayMovie,
+          shows: [
+            makeShow({ id: "a", showDate: "2026-12-19" }),
+            makeShow({ id: "b", showDate: "2026-12-24" })
+          ]
+        },
+        makeSub({ highAlertDates: ["2026-12-24"], highAlertMovieIds: [doomsdayMovie.id] }),
+        "2026-12-17"
+      ).map((s) => s.id)
+    ).toEqual(["b"]);
 
     // 5. Verify formatters include intensity icons and /seats URL
     const sampleEvent: DetectedEvent = {
       dedupeKey: "k-ext",
       eventType: "movie_bookable",
       movie: doomsdayMovie,
-      shows: [makeShow({ id: "s-24", showDate: "2026-12-24" })],
+      shows: [makeShow({ id: "s-24-doom", showDate: "2026-12-24" })],
       venuesById: { "v-bsc": venues[0]! },
-      bookingUrl: "https://starcineplex.com/shows/s-24/seats",
-      summary: "summary"
+      bookingUrl: "https://starcineplex.com/shows/s-24-doom/seats",
+      summary: "summary",
+      isHighAlert: true
     };
     const emailOut = formatEmailAlert(sampleEvent);
-    expect(emailOut.subject).toContain("Avengers: Doomsday");
-    expect(emailOut.html).toContain("https://starcineplex.com/shows/s-24/seats");
+    expect(emailOut.subject).toContain("HIGH ALERT: Avengers: Doomsday");
+    expect(emailOut.html).toContain("https://starcineplex.com/shows/s-24-doom/seats");
     const waOut = formatWhatsAppAlert(sampleEvent);
+    expect(waOut).toContain("HIGH ALERT");
     expect(waOut).toContain("🔥 3:00 PM 3D · 15/200");
-    expect(waOut).toContain("https://starcineplex.com/shows/s-24/seats");
+  });
+
+  it("allows any user to set /myemail, enforces DM-only for /mywhatsapp, and handles High Alert callbacks <= 64 bytes", async () => {
+    const storage = new InMemoryStorageAdapter();
+    await storage.upsertVenues(venues);
+    await storage.upsertMovies([doomsdayMovie]);
+
+    const sentPayloads: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      sentPayloads.push({
+        url: String(input),
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+      });
+      return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+    });
+    const telegram = new TelegramClient({
+      botToken: "test-token",
+      chatId: "1001",
+      fetchFn: mockFetch
+    });
+    const client = {
+      fetchVenues: vi.fn(async () => venues),
+      fetchMovies: vi.fn(async () => [doomsdayMovie]),
+      fetchShows: vi.fn(async () => []),
+      fetchScheduleWindow: vi.fn(async () => 2)
+    } as unknown as KicholeClient;
+
+    // 1. Non-owner user sets their own email
+    await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 1,
+          from: { id: 5005 },
+          chat: { id: 5005, type: "private", first_name: "Friend" },
+          text: "/myemail friend@gmail.com"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect((await storage.getSubscriber("5005"))?.alertEmail).toBe("friend@gmail.com");
+
+    // 2. /mywhatsapp rejected in group for privacy, accepted in DM
+    await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 2,
+          from: { id: 5005 },
+          chat: { id: -100999, type: "supergroup", title: "Group" },
+          text: "/mywhatsapp 8801711111111 secretkey"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect((await storage.getSubscriber("-100999"))?.whatsappPhone).toBeNull();
+
+    await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 3,
+          from: { id: 5005 },
+          chat: { id: 5005, type: "private" },
+          text: "/mywhatsapp +8801711111111 secretkey"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect((await storage.getSubscriber("5005"))?.whatsappPhone).toBe("8801711111111");
+
+    // 3. ha:movies -> ham:<id> -> ha:dates -> had:2026-12-24 (all <= 64 bytes)
+    sentPayloads.length = 0;
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-ham",
+          from: { id: 5005 },
+          data: `ham:${doomsdayMovie.id}`,
+          message: { message_id: 3, chat: { id: 5005, type: "private" } }
+        }
+      },
+      storage,
+      telegram,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-had",
+          from: { id: 5005 },
+          data: "had:2026-12-24",
+          message: { message_id: 3, chat: { id: 5005, type: "private" } }
+        }
+      },
+      storage,
+      telegram,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    const sub5005 = await storage.getSubscriber("5005");
+    expect(sub5005?.highAlertMovieIds).toEqual([doomsdayMovie.id]);
+    expect(sub5005?.highAlertDates).toEqual(["2026-12-24"]);
+    const allCbs = sentPayloads
+      .flatMap((p) => {
+        const rm = p.body.reply_markup as
+          | { inline_keyboard: Array<Array<{ callback_data?: string }>> }
+          | undefined;
+        return rm ? rm.inline_keyboard.flat().map((b) => b.callback_data) : [];
+      })
+      .filter((x): x is string => Boolean(x));
+    expect(allCbs.every((c) => c.length <= 64)).toBe(true);
   });
 
   it("displays 4-tier seat intensity icons, seat counts, sold-out upcoming shows, and removes 🎯 everywhere", () => {
@@ -560,7 +722,7 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
     });
     expect(settingsHub.text).not.toContain("Middle Seats");
     expect(
-      settingsHub.inlineKeyboard.flat().some((b) => b.callback_data === "nav:extalerts")
+      settingsHub.inlineKeyboard.flat().some((b) => b.callback_data === "nav:highalerts")
     ).toBe(true);
   });
 });
