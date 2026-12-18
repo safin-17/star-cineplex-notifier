@@ -1,3 +1,4 @@
+import { formatDateDdMm } from "./bookability.js";
 import type {
   ShowRecord,
   SubscriberRecord,
@@ -70,6 +71,83 @@ export function matchesSubscriberShowFilters(
   }
 
   return true;
+}
+
+export function matchesSubscriberAlertFilters(
+  show: ShowRecord,
+  sub: Pick<
+    SubscriberRecord,
+    | "preferredBranchIds"
+    | "preferredFormat"
+    | "preferredTimeSlot"
+    | "weekendOnly"
+    | "maxPriceBdt"
+    | "alertDisabledDates"
+    | "alertAllowedDates"
+  >
+): boolean {
+  if (
+    sub.preferredBranchIds.length > 0 &&
+    !sub.preferredBranchIds.includes(show.venueId)
+  ) {
+    return false;
+  }
+
+  if (sub.preferredFormat !== "all") {
+    const showFmt = (show.format || "2D").trim().toUpperCase();
+    if (showFmt !== sub.preferredFormat.toUpperCase()) {
+      return false;
+    }
+  }
+
+  if (sub.preferredTimeSlot !== "all") {
+    if (getTimeSlot(show.showTime) !== sub.preferredTimeSlot) {
+      return false;
+    }
+  }
+
+  if (
+    sub.maxPriceBdt !== null &&
+    show.minPriceBdt !== null &&
+    show.minPriceBdt > sub.maxPriceBdt
+  ) {
+    return false;
+  }
+
+  if (sub.alertAllowedDates.length > 0) {
+    return sub.alertAllowedDates.includes(show.showDate);
+  }
+
+  if (sub.alertDisabledDates.includes(show.showDate)) {
+    return false;
+  }
+
+  if (sub.weekendOnly && !isBangladeshWeekend(show.showDate)) {
+    return false;
+  }
+
+  return true;
+}
+
+export function describeAlertDayFilter(
+  sub: Pick<SubscriberRecord, "alertDisabledDates" | "alertAllowedDates">,
+  todayDhaka?: string
+): string {
+  const allowed = (sub.alertAllowedDates ?? [])
+    .filter((d) => !todayDhaka || d >= todayDhaka)
+    .sort();
+  if (allowed.length > 0) {
+    return `Only ${allowed.map((d) => formatDateDdMm(d)).join(", ")}`;
+  }
+
+  const disabled = (sub.alertDisabledDates ?? [])
+    .filter((d) => !todayDhaka || d >= todayDhaka)
+    .sort();
+  if (disabled.length > 0) {
+    return `All except ${disabled.map((d) => formatDateDdMm(d)).join(", ")}`;
+  }
+
+  return "All days";
 }
 
 export function hasActiveExtraFilters(

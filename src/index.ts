@@ -3,6 +3,10 @@ import {
   handleApiRequest,
   jsonResponse
 } from "./api/routes.js";
+import {
+  ExternalAlertClient,
+  type ExternalAlertEnv
+} from "./core/external-alerts.js";
 import { KicholeClient } from "./core/kichole.js";
 import { runMonitorCheck } from "./core/monitor.js";
 import { D1StorageAdapter } from "./db/d1.js";
@@ -13,7 +17,7 @@ import {
 } from "./telegram/commands.js";
 import { renderDashboardHtml } from "./ui/dashboard.js";
 
-export interface Env {
+export interface Env extends ExternalAlertEnv {
   DB: D1Database;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
@@ -40,12 +44,14 @@ export default {
     const storage = new D1StorageAdapter(env.DB);
     const client = new KicholeClient();
     const telegram = createTelegramClient(env);
+    const external = new ExternalAlertClient(env);
 
     ctx.waitUntil(
       runMonitorCheck({
         client,
         storage,
-        telegram
+        telegram,
+        external
       })
     );
   },
@@ -74,7 +80,8 @@ export default {
       const storage = new D1StorageAdapter(env.DB);
       const client = new KicholeClient();
       const telegram = createTelegramClient(env);
-      return handleApiRequest(request, env, storage, client, telegram);
+      const external = new ExternalAlertClient(env);
+      return handleApiRequest(request, env, storage, client, telegram, external);
     }
 
     if (request.method === "POST" && url.pathname === "/telegram/webhook") {
@@ -103,11 +110,13 @@ export default {
 
       const storage = new D1StorageAdapter(env.DB);
       const client = new KicholeClient();
+      const external = new ExternalAlertClient(env);
       const result = await handleTelegramUpdate({
         update,
         storage,
         telegram,
         client,
+        external,
         authorizedChatId: env.TELEGRAM_CHAT_ID
       });
 

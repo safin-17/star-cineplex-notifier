@@ -48,7 +48,10 @@ const baseSettings: MonitorSettings = {
   lastDetectedUpdateAt: null,
   lastVenuesSyncAt: NOW_ISO,
   visibilityHorizonDays: 2,
-  consecutiveErrors: 0
+  consecutiveErrors: 0,
+  externalAlertDates: [],
+  emailAlertsEnabled: true,
+  whatsappAlertsEnabled: true
 };
 
 function makeMovie(overrides: Partial<MovieRecord> = {}): MovieRecord {

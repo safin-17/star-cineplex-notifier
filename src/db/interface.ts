@@ -1,6 +1,5 @@
 import type {
   CheckRunRecord,
-  DateAlertRecord,
   MonitorSettings,
   MovieRecord,
   NotificationRecord,
@@ -46,16 +45,4 @@ export interface StorageAdapter {
   upsertShowWatch(watch: ShowWatchRecord): Promise<void>;
   deleteShowWatch(chatId: string, showId: string): Promise<void>;
   deleteShowWatchesByShowIds(showIds: string[]): Promise<void>;
-
-  getActiveDateAlerts(): Promise<DateAlertRecord[]>;
-  getDateAlertsByChat(chatId: string): Promise<DateAlertRecord[]>;
-  upsertDateAlert(alert: Omit<DateAlertRecord, "id">): Promise<DateAlertRecord>;
-  updateDateAlertShowIds(id: number, showIds: string[]): Promise<void>;
-  deleteDateAlert(chatId: string, id: number): Promise<void>;
-  deleteDateAlertByMovieDate(
-    chatId: string,
-    movieId: string,
-    targetDate: string
-  ): Promise<void>;
-  pruneExpiredDateAlerts(beforeDate: string): Promise<void>;
 }

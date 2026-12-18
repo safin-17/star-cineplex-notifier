@@ -1,13 +1,15 @@
 import {
-  buildShowBookingUrl,
   formatAlertDateLabel,
-  formatTime12h,
+  formatDateDdMm,
   getDhakaDateString,
-  isShowCurrentlyBookable,
   isShowUpcomingOnline,
   parseFlexibleDateInput
 } from "../core/bookability.js";
-import { matchesSubscriberShowFilters } from "../core/filters.js";
+import type { ExternalNotifier } from "../core/external-alerts.js";
+import {
+  describeAlertDayFilter,
+  matchesSubscriberShowFilters
+} from "../core/filters.js";
 import type { KicholeClient } from "../core/kichole.js";
 import { runMonitorCheck } from "../core/monitor.js";
 import type {
@@ -21,10 +23,10 @@ import { TelegramApiError, type TelegramClient } from "./client.js";
 import {
   buildQuickNavRows,
   escapeHtml,
+  formatAlertDaysMessage,
   formatBranchesMessage,
   formatComingSoonMessage,
-  formatDateAlertPickerMessage,
-  formatDateAlertsMessage,
+  formatExternalAlertsMessage,
   formatFiltersMessage,
   formatHelpMessage,
   formatMovieInfoMessage,
@@ -74,6 +76,7 @@ export interface HandleTelegramUpdateInput {
   storage: StorageAdapter;
   telegram: TelegramClient;
   client: KicholeClient;
+  external?: ExternalNotifier | null;
   authorizedChatId: string;
   nowUtcMs?: number;
 }
@@ -187,6 +190,8 @@ async function ensureSubscriber(
     preferredTimeSlot: "all",
     weekendOnly: false,
     maxPriceBdt: null,
+    alertDisabledDates: [],
+    alertAllowedDates: [],
     notifyComingSoon: true,
     notifyNewShowtime: true,
     notifyReopened: true,
@@ -199,7 +204,7 @@ async function ensureSubscriber(
 export async function handleTelegramUpdate(
   input: HandleTelegramUpdateInput
 ): Promise<{ handled: boolean; action?: string }> {
-  const { update, storage, telegram, client, authorizedChatId } = input;
+  const { update, storage, telegram, client, external = null, authorizedChatId } = input;
   const nowUtcMs = input.nowUtcMs ?? Date.now();
   const nowIso = new Date(nowUtcMs).toISOString();
 
@@ -225,6 +230,8 @@ export async function handleTelegramUpdate(
         preferredTimeSlot: existing?.preferredTimeSlot ?? "all",
         weekendOnly: existing?.weekendOnly ?? false,
         maxPriceBdt: existing?.maxPriceBdt ?? null,
+        alertDisabledDates: existing?.alertDisabledDates ?? [],
+        alertAllowedDates: existing?.alertAllowedDates ?? [],
         notifyComingSoon: existing?.notifyComingSoon ?? true,
         notifyNewShowtime: existing?.notifyNewShowtime ?? true,
         notifyReopened: existing?.notifyReopened ?? true,
@@ -304,12 +311,11 @@ export async function handleTelegramUpdate(
       const selectedDate = data.startsWith("week:day:")
         ? data.slice("week:day:".length).trim()
         : null;
-      const [settings, venues, movies, shows, dateAlerts] = await Promise.all([
+      const [settings, venues, movies, shows] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows(),
-        storage.getDateAlertsByChat(chatId)
+        storage.getShows()
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const view = formatWeekScheduleMessage({
@@ -317,7 +323,6 @@ export async function handleTelegramUpdate(
         shows,
         venues,
         subscriber: sub,
-        dateAlerts,
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount,
         selectedDate,
@@ -345,7 +350,8 @@ export async function handleTelegramUpdate(
         subscriber: sub,
         venues,
         settings,
-        isOwner
+        isOwner,
+        nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id);
       await safeEditMessage(
@@ -359,13 +365,12 @@ export async function handleTelegramUpdate(
     }
 
     if (data === "nav:watch" || data === "wonly:toggle" || data.startsWith("wtog:")) {
-      const [settings, venues, movies, shows, watchedShows, dateAlerts] = await Promise.all([
+      const [settings, venues, movies, shows, watchedShows] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
         storage.getShows(),
-        storage.getShowWatchesByChat(chatId),
-        storage.getDateAlertsByChat(chatId)
+        storage.getShowWatchesByChat(chatId)
       ]);
       let sub = await ensureSubscriber(storage, chat, settings, nowIso);
       let cbNote: string | undefined;
@@ -402,7 +407,6 @@ export async function handleTelegramUpdate(
         venues,
         subscriber: sub,
         watchedShows,
-        dateAlerts,
         nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id, cbNote);
@@ -534,13 +538,12 @@ export async function handleTelegramUpdate(
     if (data.startsWith("wswatch:")) {
       const showId = data.slice("wswatch:".length).trim();
       await storage.deleteShowWatch(chatId, showId);
-      const [settings, venues, movies, shows, watchedShows, dateAlerts] = await Promise.all([
+      const [settings, venues, movies, shows, watchedShows] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
         storage.getShows(),
-        storage.getShowWatchesByChat(chatId),
-        storage.getDateAlertsByChat(chatId)
+        storage.getShowWatchesByChat(chatId)
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const view = formatWatchlistMessage({
@@ -549,7 +552,6 @@ export async function handleTelegramUpdate(
         venues,
         subscriber: sub,
         watchedShows,
-        dateAlerts,
         nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id, "Stopped watching show");
@@ -660,107 +662,94 @@ export async function handleTelegramUpdate(
       return { handled: true, action: data };
     }
 
-    if (data === "nav:datealerts") {
-      const [settings, movies, shows, dateAlerts] = await Promise.all([
-        storage.getSettings(),
-        storage.getMovies(),
-        storage.getShows(),
-        storage.getDateAlertsByChat(chatId)
-      ]);
-      await ensureSubscriber(storage, chat, settings, nowIso);
-      const view = formatDateAlertsMessage({
-        dateAlerts,
-        movies,
-        shows,
-        nowUtcMs
-      });
-      await telegram.answerCallbackQuery(cb.id);
-      await safeEditMessage(
-        telegram,
-        chatId,
-        messageId,
-        view.text,
-        view.inlineKeyboard
-      );
-      return { handled: true, action: "nav:datealerts" };
-    }
+    if (
+      data === "nav:days" ||
+      data === "nav:datealerts" ||
+      data.startsWith("dapick:") ||
+      data.startsWith("daset:") ||
+      data.startsWith("dadel:") ||
+      data === "daym:mute" ||
+      data === "daym:only" ||
+      data === "day:mutetoday" ||
+      data === "day:reset" ||
+      data.startsWith("dayx:") ||
+      data.startsWith("dayo:")
+    ) {
+      const settings = await storage.getSettings();
+      let sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const todayDhaka = getDhakaDateString(nowUtcMs, 0);
+      let mode: "mute" | "only" =
+        sub.alertAllowedDates.length > 0 ? "only" : "mute";
+      let cbNote: string | undefined;
 
-    if (data.startsWith("dapick:")) {
-      const movieId = data.slice("dapick:".length).trim();
-      const [settings, movies, dateAlerts] = await Promise.all([
-        storage.getSettings(),
-        storage.getMovies(),
-        storage.getDateAlertsByChat(chatId)
-      ]);
-      await ensureSubscriber(storage, chat, settings, nowIso);
-      const movie = movies.find((m) => m.id === movieId);
-      if (!movie) {
-        await telegram.answerCallbackQuery(cb.id, "Movie not found");
-        return { handled: true, action: "dapick:not_found" };
-      }
-      const existingDates = new Set(
-        dateAlerts.filter((a) => a.movieId === movie.id).map((a) => a.targetDate)
-      );
-      const view = formatDateAlertPickerMessage({
-        movie,
-        existingDates,
-        nowUtcMs
-      });
-      await telegram.answerCallbackQuery(cb.id);
-      await safeEditMessage(
-        telegram,
-        chatId,
-        messageId,
-        view.text,
-        view.inlineKeyboard
-      );
-      return { handled: true, action: data };
-    }
-
-    if (data.startsWith("daset:")) {
-      const rest = data.slice("daset:".length);
-      const colonIdx = rest.indexOf(":");
-      const targetDate = colonIdx > 0 ? rest.slice(0, colonIdx).trim() : "";
-      const movieId = colonIdx > 0 ? rest.slice(colonIdx + 1).trim() : "";
-      const [settings, movies, dateAlerts] = await Promise.all([
-        storage.getSettings(),
-        storage.getMovies(),
-        storage.getDateAlertsByChat(chatId)
-      ]);
-      await ensureSubscriber(storage, chat, settings, nowIso);
-      const movie = movies.find((m) => m.id === movieId);
-      if (!movie || !targetDate) {
-        await telegram.answerCallbackQuery(cb.id, "Movie or date not found");
-        return { handled: true, action: "daset:invalid" };
-      }
-
-      const existing = dateAlerts.find(
-        (a) => a.movieId === movie.id && a.targetDate === targetDate
-      );
-      let cbNote: string;
-      if (existing) {
-        await storage.deleteDateAlertByMovieDate(chatId, movie.id, targetDate);
-        cbNote = `Removed alert for ${formatAlertDateLabel(targetDate)}`;
-      } else {
-        await storage.upsertDateAlert({
-          chatId,
-          movieId: movie.id,
-          movieTitle: movie.titleEn,
-          targetDate,
-          lastAlertedShowIds: [],
-          isActive: true,
-          createdAt: nowIso
-        });
-        cbNote = `🚨 Alert set for ${formatAlertDateLabel(targetDate)}!`;
+      if (data === "daym:only") {
+        mode = "only";
+      } else if (data === "daym:mute") {
+        mode = "mute";
+      } else if (data === "day:reset") {
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            alertDisabledDates: [],
+            alertAllowedDates: [],
+            updatedAt: nowIso
+          })) ?? sub;
+        mode = "mute";
+        cbNote = "Alerts enabled for all days";
+      } else if (data === "day:mutetoday") {
+        const nextDisabled = Array.from(
+          new Set([...sub.alertDisabledDates.filter((d) => d >= todayDhaka), todayDhaka])
+        ).sort();
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            alertDisabledDates: nextDisabled,
+            alertAllowedDates: [],
+            updatedAt: nowIso
+          })) ?? sub;
+        mode = "mute";
+        cbNote = `Muted today (${formatDateDdMm(todayDhaka)})`;
+      } else if (data.startsWith("dayx:")) {
+        const targetDate = data.slice("dayx:".length).trim();
+        const set = new Set(
+          sub.alertDisabledDates.filter((d) => d >= todayDhaka)
+        );
+        if (set.has(targetDate)) {
+          set.delete(targetDate);
+          cbNote = `Unmuted ${formatAlertDateLabel(targetDate)}`;
+        } else {
+          set.add(targetDate);
+          cbNote = `Muted ${formatAlertDateLabel(targetDate)}`;
+        }
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            alertDisabledDates: Array.from(set).sort(),
+            alertAllowedDates: [],
+            updatedAt: nowIso
+          })) ?? sub;
+        mode = "mute";
+      } else if (data.startsWith("dayo:")) {
+        const targetDate = data.slice("dayo:".length).trim();
+        const set = new Set(
+          sub.alertAllowedDates.filter((d) => d >= todayDhaka)
+        );
+        if (set.has(targetDate)) {
+          set.delete(targetDate);
+          cbNote = `Removed ${formatAlertDateLabel(targetDate)}`;
+        } else {
+          set.add(targetDate);
+          cbNote = `Alerts only on ${formatAlertDateLabel(targetDate)}`;
+        }
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            alertAllowedDates: Array.from(set).sort(),
+            alertDisabledDates: [],
+            updatedAt: nowIso
+          })) ?? sub;
+        mode = "only";
       }
 
-      const updatedAlerts = await storage.getDateAlertsByChat(chatId);
-      const existingDates = new Set(
-        updatedAlerts.filter((a) => a.movieId === movie.id).map((a) => a.targetDate)
-      );
-      const view = formatDateAlertPickerMessage({
-        movie,
-        existingDates,
+      const view = formatAlertDaysMessage({
+        subscriber: sub,
+        mode,
         nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id, cbNote);
@@ -774,25 +763,95 @@ export async function handleTelegramUpdate(
       return { handled: true, action: data };
     }
 
-    if (data.startsWith("dadel:")) {
-      const alertId = Number(data.slice("dadel:".length).trim());
-      if (Number.isInteger(alertId) && alertId > 0) {
-        await storage.deleteDateAlert(chatId, alertId);
+    if (
+      data === "nav:extalerts" ||
+      data === "ext:email:toggle" ||
+      data === "ext:wa:toggle" ||
+      data === "ext:clear" ||
+      data === "ext:test:email" ||
+      data === "ext:test:wa" ||
+      data.startsWith("extd:")
+    ) {
+      if (!isOwner) {
+        await telegram.answerCallbackQuery(
+          cb.id,
+          "Only the bot owner can configure Email & WhatsApp alerts."
+        );
+        return { handled: true, action: "ext:denied" };
       }
-      const [settings, movies, shows, dateAlerts] = await Promise.all([
-        storage.getSettings(),
-        storage.getMovies(),
-        storage.getShows(),
-        storage.getDateAlertsByChat(chatId)
-      ]);
-      await ensureSubscriber(storage, chat, settings, nowIso);
-      const view = formatDateAlertsMessage({
-        dateAlerts,
-        movies,
-        shows,
+
+      let settings = await storage.getSettings();
+      const todayDhaka = getDhakaDateString(nowUtcMs, 0);
+      let cbNote: string | undefined;
+
+      if (data === "ext:email:toggle") {
+        settings = await storage.updateSettings({
+          emailAlertsEnabled: !settings.emailAlertsEnabled
+        });
+        cbNote = settings.emailAlertsEnabled ? "Email alerts ON" : "Email alerts OFF";
+      } else if (data === "ext:wa:toggle") {
+        settings = await storage.updateSettings({
+          whatsappAlertsEnabled: !settings.whatsappAlertsEnabled
+        });
+        cbNote = settings.whatsappAlertsEnabled
+          ? "WhatsApp alerts ON"
+          : "WhatsApp alerts OFF";
+      } else if (data === "ext:clear") {
+        settings = await storage.updateSettings({ externalAlertDates: [] });
+        cbNote = "Cleared external target dates";
+      } else if (data.startsWith("extd:")) {
+        const targetDate = data.slice("extd:".length).trim();
+        const set = new Set(
+          (settings.externalAlertDates ?? []).filter((d) => d >= todayDhaka)
+        );
+        if (set.has(targetDate)) {
+          set.delete(targetDate);
+          cbNote = `Removed ${formatAlertDateLabel(targetDate)}`;
+        } else {
+          set.add(targetDate);
+          cbNote = `Added ${formatAlertDateLabel(targetDate)}`;
+        }
+        settings = await storage.updateSettings({
+          externalAlertDates: Array.from(set).sort()
+        });
+      } else if (data === "ext:test:email") {
+        if (!external || !external.isEmailConfigured()) {
+          await telegram.answerCallbackQuery(
+            cb.id,
+            "Configure EMAIL_WEBHOOK_URL or RESEND_API_KEY + ALERT_EMAIL_TO secrets first."
+          );
+          return { handled: true, action: data };
+        }
+        try {
+          await external.sendTestEmail();
+          cbNote = "Test email sent!";
+        } catch (err) {
+          cbNote = `Email failed: ${err instanceof Error ? err.message.slice(0, 80) : "Error"}`;
+        }
+      } else if (data === "ext:test:wa") {
+        if (!external || !external.isWhatsAppConfigured()) {
+          await telegram.answerCallbackQuery(
+            cb.id,
+            "Configure CALLMEBOT_PHONE + CALLMEBOT_APIKEY secrets first."
+          );
+          return { handled: true, action: data };
+        }
+        try {
+          await external.sendTestWhatsApp();
+          cbNote = "Test WhatsApp sent!";
+        } catch (err) {
+          cbNote = `WhatsApp failed: ${err instanceof Error ? err.message.slice(0, 80) : "Error"}`;
+        }
+      }
+
+      const view = formatExternalAlertsMessage({
+        settings,
+        emailConfigured: external?.isEmailConfigured() ?? false,
+        emailProvider: external?.getEmailProvider() ?? null,
+        whatsappConfigured: external?.isWhatsAppConfigured() ?? false,
         nowUtcMs
       });
-      await telegram.answerCallbackQuery(cb.id, "Date alert removed");
+      await telegram.answerCallbackQuery(cb.id, cbNote);
       await safeEditMessage(
         telegram,
         chatId,
@@ -1108,6 +1167,8 @@ export async function handleTelegramUpdate(
         preferredTimeSlot: existing?.preferredTimeSlot ?? "all",
         weekendOnly: existing?.weekendOnly ?? false,
         maxPriceBdt: existing?.maxPriceBdt ?? null,
+        alertDisabledDates: existing?.alertDisabledDates ?? [],
+        alertAllowedDates: existing?.alertAllowedDates ?? [],
         notifyComingSoon: existing?.notifyComingSoon ?? true,
         notifyNewShowtime: existing?.notifyNewShowtime ?? true,
         notifyReopened: existing?.notifyReopened ?? true,
@@ -1199,12 +1260,11 @@ export async function handleTelegramUpdate(
 
     case "/week":
     case "/schedule": {
-      const [settings, venues, movies, shows, dateAlerts] = await Promise.all([
+      const [settings, venues, movies, shows] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
-        storage.getShows(),
-        storage.getDateAlertsByChat(chatId)
+        storage.getShows()
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const view = formatWeekScheduleMessage({
@@ -1212,7 +1272,6 @@ export async function handleTelegramUpdate(
         shows,
         venues,
         subscriber: sub,
-        dateAlerts,
         preferredBranchIds: sub.preferredBranchIds,
         preferredSeatCount: sub.preferredSeatCount,
         selectedDate: null,
@@ -1228,13 +1287,12 @@ export async function handleTelegramUpdate(
 
     case "/watch":
     case "/watchlist": {
-      const [settings, venues, movies, shows, watchedShows, dateAlerts] = await Promise.all([
+      const [settings, venues, movies, shows, watchedShows] = await Promise.all([
         storage.getSettings(),
         storage.getVenues(),
         storage.getMovies(),
         storage.getShows(),
-        storage.getShowWatchesByChat(chatId),
-        storage.getDateAlertsByChat(chatId)
+        storage.getShowWatchesByChat(chatId)
       ]);
       const sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const view = formatWatchlistMessage({
@@ -1243,7 +1301,6 @@ export async function handleTelegramUpdate(
         venues,
         subscriber: sub,
         watchedShows,
-        dateAlerts,
         nowUtcMs
       });
       await telegram.sendMessage(view.text, {
@@ -1253,160 +1310,204 @@ export async function handleTelegramUpdate(
       return { handled: true, action: "/watch" };
     }
 
+    case "/alertdays":
+    case "/days":
+    case "/muteday":
     case "/datealert":
-    case "/dayalert":
-    case "/remind": {
-      const [settings, venues, movies, shows, dateAlerts] = await Promise.all([
-        storage.getSettings(),
-        storage.getVenues(),
-        storage.getMovies(),
-        storage.getShows(),
-        storage.getDateAlertsByChat(chatId)
-      ]);
-      const sub = await ensureSubscriber(storage, chat, settings, nowIso);
+    case "/dayalert": {
+      const settings = await storage.getSettings();
+      let sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const todayDhaka = getDhakaDateString(nowUtcMs, 0);
 
       if (args.length === 0) {
-        const view = formatDateAlertsMessage({
-          dateAlerts,
-          movies,
-          shows,
+        const view = formatAlertDaysMessage({
+          subscriber: sub,
+          mode: sub.alertAllowedDates.length > 0 ? "only" : "mute",
           nowUtcMs
         });
         await telegram.sendMessage(view.text, {
           chatId,
           inlineKeyboard: view.inlineKeyboard
         });
-        return { handled: true, action: "/datealert" };
+        return { handled: true, action: "/alertdays" };
       }
 
-      const { targetDate, query } = extractDateAndQueryFromArgs(args, nowUtcMs);
-      const todayDhaka = getDhakaDateString(nowUtcMs, 0);
+      const first = args[0]!.toLowerCase();
+      if (first === "all" || first === "reset" || first === "clear") {
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            alertDisabledDates: [],
+            alertAllowedDates: [],
+            updatedAt: nowIso
+          })) ?? sub;
+        const view = formatAlertDaysMessage({
+          subscriber: sub,
+          mode: "mute",
+          nowUtcMs
+        });
+        await telegram.sendMessage(view.text, {
+          chatId,
+          inlineKeyboard: view.inlineKeyboard
+        });
+        return { handled: true, action: "/alertdays:all" };
+      }
 
-      if (!targetDate) {
+      const parseDateTokens = (tokens: string[]): string[] => {
+        const out: string[] = [];
+        for (const t of tokens) {
+          const low = t.toLowerCase();
+          if (low === "today") {
+            out.push(todayDhaka);
+            continue;
+          }
+          if (low === "tomorrow") {
+            out.push(getDhakaDateString(nowUtcMs, 1));
+            continue;
+          }
+          const parsed = parseFlexibleDateInput(t, nowUtcMs);
+          if (parsed && parsed >= todayDhaka) {
+            out.push(parsed);
+          }
+        }
+        return Array.from(new Set(out)).sort();
+      };
+
+      const isOnlyMode = first === "only";
+      const isUnmuteMode = first === "unmute" || first === "on";
+      const isMuteKeyword =
+        first === "mute" ||
+        first === "off" ||
+        first === "disable" ||
+        command === "/muteday";
+
+      const dateTokens =
+        isOnlyMode || isUnmuteMode || first === "mute" || first === "off" || first === "disable"
+          ? args.slice(1)
+          : args;
+      const parsedDates = parseDateTokens(dateTokens);
+
+      if (parsedDates.length === 0) {
         await telegram.sendMessage(
-          `📅 Couldn't find a valid date in your command.\nTry: <code>/datealert 24/12 doomsday</code>`,
+          "📅 Usage:\n• <code>/alertdays only 24/12</code> — alerts ONLY on 24/12\n• <code>/alertdays mute today</code> — disable today's alerts\n• <code>/alertdays all</code> — restore all days",
           {
             chatId,
             inlineKeyboard: [
-              [{ text: "📅 Manage Date Alerts", callback_data: "nav:datealerts" }],
+              [{ text: "📅 Open Alert Days", callback_data: "nav:days" }],
               ...buildQuickNavRows()
             ]
           }
         );
-        return { handled: true, action: "/datealert:bad_date" };
+        return { handled: true, action: "/alertdays:invalid" };
       }
 
-      if (targetDate < todayDhaka) {
-        await telegram.sendMessage(
-          `📅 <b>${escapeHtml(formatAlertDateLabel(targetDate))}</b> is already in the past. Please pick today or a future date.`,
-          {
-            chatId,
-            inlineKeyboard: [
-              [{ text: "📅 Manage Date Alerts", callback_data: "nav:datealerts" }]
-            ]
-          }
+      if (isOnlyMode || (!isMuteKeyword && !isUnmuteMode && command === "/datealert")) {
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            alertAllowedDates: parsedDates,
+            alertDisabledDates: [],
+            updatedAt: nowIso
+          })) ?? sub;
+        const view = formatAlertDaysMessage({
+          subscriber: sub,
+          mode: "only",
+          nowUtcMs
+        });
+        await telegram.sendMessage(view.text, {
+          chatId,
+          inlineKeyboard: view.inlineKeyboard
+        });
+        return { handled: true, action: "/alertdays:only" };
+      }
+
+      if (isUnmuteMode) {
+        const removeSet = new Set(parsedDates);
+        const nextDisabled = sub.alertDisabledDates.filter(
+          (d) => d >= todayDhaka && !removeSet.has(d)
         );
-        return { handled: true, action: "/datealert:past_date" };
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            alertDisabledDates: nextDisabled,
+            updatedAt: nowIso
+          })) ?? sub;
+      } else {
+        const nextDisabled = Array.from(
+          new Set([
+            ...sub.alertDisabledDates.filter((d) => d >= todayDhaka),
+            ...parsedDates
+          ])
+        ).sort();
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            alertDisabledDates: nextDisabled,
+            alertAllowedDates: [],
+            updatedAt: nowIso
+          })) ?? sub;
       }
 
-      if (!query) {
+      const view = formatAlertDaysMessage({
+        subscriber: sub,
+        mode: "mute",
+        nowUtcMs
+      });
+      await telegram.sendMessage(view.text, {
+        chatId,
+        inlineKeyboard: view.inlineKeyboard
+      });
+      return { handled: true, action: "/alertdays:updated" };
+    }
+
+    case "/extalert":
+    case "/emailalert":
+    case "/whatsappalert": {
+      if (!isOwner) {
         await telegram.sendMessage(
-          `📅 Please include the movie name.\nExample: <code>/datealert ${escapeHtml(targetDate.slice(8, 10))}/${escapeHtml(targetDate.slice(5, 7))} doomsday</code>`,
+          "🔒 Only the bot owner can configure Email & WhatsApp alerts.",
           { chatId }
         );
-        return { handled: true, action: "/datealert:no_movie" };
+        return { handled: true, action: "/extalert:denied" };
       }
 
-      const qLower = query.toLowerCase();
-      const matches = movies.filter(
-        (m) =>
-          m.titleEn.toLowerCase().includes(qLower) ||
-          m.slug.toLowerCase().includes(qLower)
-      );
+      let settings = await storage.getSettings();
+      const todayDhaka = getDhakaDateString(nowUtcMs, 0);
 
-      if (matches.length === 0) {
-        await telegram.sendMessage(
-          `🔎 No movies found matching <code>${escapeHtml(query)}</code>.`,
-          {
-            chatId,
-            inlineKeyboard: [
-              [{ text: "📅 Manage Date Alerts", callback_data: "nav:datealerts" }]
-            ]
+      if (args.length > 0) {
+        const first = args[0]!.toLowerCase();
+        if (first === "clear" || first === "off" || first === "reset") {
+          settings = await storage.updateSettings({ externalAlertDates: [] });
+        } else {
+          const parsed = args
+            .map((t) =>
+              t.toLowerCase() === "today"
+                ? todayDhaka
+                : t.toLowerCase() === "tomorrow"
+                  ? getDhakaDateString(nowUtcMs, 1)
+                  : parseFlexibleDateInput(t, nowUtcMs)
+            )
+            .filter((d): d is string => Boolean(d && d >= todayDhaka));
+          if (parsed.length > 0) {
+            const nextDates = Array.from(
+              new Set([
+                ...(settings.externalAlertDates ?? []).filter((d) => d >= todayDhaka),
+                ...parsed
+              ])
+            ).sort();
+            settings = await storage.updateSettings({ externalAlertDates: nextDates });
           }
-        );
-        return { handled: true, action: "/datealert:no_match" };
+        }
       }
 
-      if (matches.length > 1) {
-        const btns = matches.slice(0, 8).map((m) => [
-          {
-            text: `🚨 ${m.titleEn} · ${formatAlertDateLabel(targetDate)}`,
-            callback_data: `daset:${targetDate}:${m.id}`
-          }
-        ]);
-        await telegram.sendMessage(
-          `🔎 Multiple movies matched <code>${escapeHtml(query)}</code>. Tap one to arm <b>${escapeHtml(formatAlertDateLabel(targetDate))}</b>:`,
-          { chatId, inlineKeyboard: btns }
-        );
-        return { handled: true, action: "/datealert:multi" };
-      }
-
-      const movie = matches[0]!;
-      await storage.upsertDateAlert({
-        chatId,
-        movieId: movie.id,
-        movieTitle: movie.titleEn,
-        targetDate,
-        lastAlertedShowIds: [],
-        isActive: true,
-        createdAt: nowIso
+      const view = formatExternalAlertsMessage({
+        settings,
+        emailConfigured: external?.isEmailConfigured() ?? false,
+        emailProvider: external?.getEmailProvider() ?? null,
+        whatsappConfigured: external?.isWhatsAppConfigured() ?? false,
+        nowUtcMs
       });
-
-      const venueMap = new Map(venues.map((v) => [v.id, v]));
-      const branchSet =
-        sub.preferredBranchIds.length > 0
-          ? new Set(sub.preferredBranchIds)
-          : null;
-      const existingShows = shows
-        .filter(
-          (s) =>
-            s.movieId === movie.id &&
-            s.showDate === targetDate &&
-            isShowCurrentlyBookable(s, nowUtcMs) &&
-            (!branchSet || branchSet.has(s.venueId))
-        )
-        .sort((a, b) => a.showTime.localeCompare(b.showTime));
-
-      const confirmLines = [
-        `🚨 <b>TARGET DATE ALERT ARMED</b>`,
-        `━━━━━━━━━━━━━━`,
-        `🎬 <b>${escapeHtml(movie.titleEn)}</b>`,
-        `🗓 <b>${escapeHtml(formatAlertDateLabel(targetDate))}</b>`,
-        `━━━━━━━━━━━━━━`,
-        `<blockquote>I'll scan every <b>1 min</b> and alert this chat the instant shows open for this date (ignoring weekend/watchlist filters).</blockquote>`
-      ];
-
-      if (existingShows.length > 0) {
-        const preview = existingShows
-          .slice(0, 6)
-          .map((s) => {
-            const code = venueMap.get(s.venueId)?.shortCode ?? "";
-            return `<a href="${buildShowBookingUrl(s.id)}">${escapeHtml(code)} ${escapeHtml(formatTime12h(s.showTime))}</a>`;
-          })
-          .join(" · ");
-        confirmLines.push(`🎟 <b>Already open:</b> ${preview}`);
-      }
-
-      await telegram.sendMessage(confirmLines.join("\n"), {
+      await telegram.sendMessage(view.text, {
         chatId,
-        inlineKeyboard: [
-          [
-            { text: "📅 All Date Alerts", callback_data: "nav:datealerts" },
-            { text: "« Movies", callback_data: "nav:movies" }
-          ]
-        ]
+        inlineKeyboard: view.inlineKeyboard
       });
-      return { handled: true, action: `/datealert:${movie.id}:${targetDate}` };
+      return { handled: true, action: "/extalert" };
     }
 
     case "/settings": {
@@ -1419,7 +1520,8 @@ export async function handleTelegramUpdate(
         subscriber: sub,
         venues,
         settings,
-        isOwner
+        isOwner,
+        nowUtcMs
       });
       await telegram.sendMessage(view.text, {
         chatId,
@@ -1674,6 +1776,7 @@ export async function handleTelegramUpdate(
         client,
         storage,
         telegram,
+        external,
         nowUtcMs,
         forceRun: true
       });

@@ -167,13 +167,17 @@ export interface DetectedEvent {
   summary: string;
   seatRecommendations?: ShowSeatRecommendation[];
   isWatchlistHit?: boolean;
-  targetDateHit?: string;
 }
 
 export interface NotificationRecord {
   id?: number;
   dedupeKey: string;
-  eventType: EventType | "system_alert" | "system_recovery";
+  eventType:
+    | EventType
+    | "system_alert"
+    | "system_recovery"
+    | "external_email"
+    | "external_whatsapp";
   movieId: string;
   movieTitle: string;
   venueIds: string[];
@@ -213,6 +217,9 @@ export interface MonitorSettings {
   lastVenuesSyncAt: string | null;
   visibilityHorizonDays: number | null;
   consecutiveErrors: number;
+  externalAlertDates: string[];
+  emailAlertsEnabled: boolean;
+  whatsappAlertsEnabled: boolean;
 }
 
 export type FormatFilter = "all" | "2D" | "3D";
@@ -230,6 +237,8 @@ export interface SubscriberRecord {
   preferredTimeSlot: TimeSlotFilter;
   weekendOnly: boolean;
   maxPriceBdt: number | null;
+  alertDisabledDates: string[];
+  alertAllowedDates: string[];
   notifyComingSoon: boolean;
   notifyNewShowtime: boolean;
   notifyReopened: boolean;
@@ -243,17 +252,6 @@ export interface ShowWatchRecord {
   showId: string;
   lowSeatThreshold: number;
   lastAlertedState: "" | "low_seats" | "sold_out" | "reopened";
-  createdAt: string;
-}
-
-export interface DateAlertRecord {
-  id: number;
-  chatId: string;
-  movieId: string;
-  movieTitle: string;
-  targetDate: string;
-  lastAlertedShowIds: string[];
-  isActive: boolean;
   createdAt: string;
 }
 

@@ -1,6 +1,5 @@
 import type {
   CheckRunRecord,
-  DateAlertRecord,
   MonitorSettings,
   MovieRecord,
   NotificationRecord,
@@ -34,7 +33,10 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     lastDetectedUpdateAt: null,
     lastVenuesSyncAt: null,
     visibilityHorizonDays: 2,
-    consecutiveErrors: 0
+    consecutiveErrors: 0,
+    externalAlertDates: [],
+    emailAlertsEnabled: true,
+    whatsappAlertsEnabled: true
   };
 
   private venues = new Map<string, VenueRecord>();
@@ -45,15 +47,14 @@ export class InMemoryStorageAdapter implements StorageAdapter {
   private checkRuns: CheckRunRecord[] = [];
   private subscribers = new Map<string, SubscriberRecord>();
   private showWatches = new Map<string, ShowWatchRecord>();
-  private dateAlerts = new Map<number, DateAlertRecord>();
   private nextNotifId = 1;
   private nextRunId = 1;
-  private nextDateAlertId = 1;
 
   async getSettings(): Promise<MonitorSettings> {
     return {
       ...this.settings,
-      preferredBranchIds: [...this.settings.preferredBranchIds]
+      preferredBranchIds: [...this.settings.preferredBranchIds],
+      externalAlertDates: [...this.settings.externalAlertDates]
     };
   }
 
@@ -66,6 +67,9 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       preferredBranchIds: patch.preferredBranchIds
         ? [...patch.preferredBranchIds]
         : [...this.settings.preferredBranchIds],
+      externalAlertDates: patch.externalAlertDates
+        ? [...patch.externalAlertDates]
+        : [...this.settings.externalAlertDates],
       preferredSeatCount:
         patch.preferredSeatCount !== undefined
           ? Math.min(6, Math.max(1, Math.trunc(patch.preferredSeatCount)))
@@ -201,7 +205,9 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       ? {
           ...s,
           preferredBranchIds: [...s.preferredBranchIds],
-          watchlistMovieIds: [...s.watchlistMovieIds]
+          watchlistMovieIds: [...s.watchlistMovieIds],
+          alertDisabledDates: [...s.alertDisabledDates],
+          alertAllowedDates: [...s.alertAllowedDates]
         }
       : null;
   }
@@ -212,7 +218,9 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       .map((s) => ({
         ...s,
         preferredBranchIds: [...s.preferredBranchIds],
-        watchlistMovieIds: [...s.watchlistMovieIds]
+        watchlistMovieIds: [...s.watchlistMovieIds],
+        alertDisabledDates: [...s.alertDisabledDates],
+        alertAllowedDates: [...s.alertAllowedDates]
       }));
   }
 
@@ -227,13 +235,17 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       preferredTimeSlot: sub.preferredTimeSlot ?? "all",
       weekendOnly: Boolean(sub.weekendOnly),
       maxPriceBdt: sub.maxPriceBdt ?? null,
+      alertDisabledDates: [...(sub.alertDisabledDates ?? [])],
+      alertAllowedDates: [...(sub.alertAllowedDates ?? [])],
       preferredSeatCount: Math.min(6, Math.max(1, Math.trunc(sub.preferredSeatCount)))
     };
     this.subscribers.set(copy.chatId, copy);
     return {
       ...copy,
       preferredBranchIds: [...copy.preferredBranchIds],
-      watchlistMovieIds: [...copy.watchlistMovieIds]
+      watchlistMovieIds: [...copy.watchlistMovieIds],
+      alertDisabledDates: [...copy.alertDisabledDates],
+      alertAllowedDates: [...copy.alertAllowedDates]
     };
   }
 
@@ -253,6 +265,12 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       watchlistMovieIds: patch.watchlistMovieIds
         ? [...patch.watchlistMovieIds]
         : existing.watchlistMovieIds,
+      alertDisabledDates: patch.alertDisabledDates
+        ? [...patch.alertDisabledDates]
+        : existing.alertDisabledDates,
+      alertAllowedDates: patch.alertAllowedDates
+        ? [...patch.alertAllowedDates]
+        : existing.alertAllowedDates,
       updatedAt: patch.updatedAt ?? new Date().toISOString()
     });
   }
@@ -282,107 +300,6 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     for (const [key, w] of this.showWatches.entries()) {
       if (set.has(w.showId)) {
         this.showWatches.delete(key);
-      }
-    }
-  }
-
-  async getActiveDateAlerts(): Promise<DateAlertRecord[]> {
-    return Array.from(this.dateAlerts.values())
-      .filter((a) => a.isActive)
-      .sort((a, b) =>
-        a.targetDate !== b.targetDate
-          ? a.targetDate.localeCompare(b.targetDate)
-          : a.id - b.id
-      )
-      .map((a) => ({ ...a, lastAlertedShowIds: [...a.lastAlertedShowIds] }));
-  }
-
-  async getDateAlertsByChat(chatId: string): Promise<DateAlertRecord[]> {
-    const cid = String(chatId);
-    return Array.from(this.dateAlerts.values())
-      .filter((a) => a.chatId === cid && a.isActive)
-      .sort((a, b) =>
-        a.targetDate !== b.targetDate
-          ? a.targetDate.localeCompare(b.targetDate)
-          : a.id - b.id
-      )
-      .map((a) => ({ ...a, lastAlertedShowIds: [...a.lastAlertedShowIds] }));
-  }
-
-  async upsertDateAlert(
-    alert: Omit<DateAlertRecord, "id">
-  ): Promise<DateAlertRecord> {
-    const cid = String(alert.chatId);
-    for (const [id, existing] of this.dateAlerts.entries()) {
-      if (
-        existing.chatId === cid &&
-        existing.movieId === alert.movieId &&
-        existing.targetDate === alert.targetDate
-      ) {
-        const updated: DateAlertRecord = {
-          ...existing,
-          movieTitle: alert.movieTitle,
-          isActive: true
-        };
-        this.dateAlerts.set(id, updated);
-        return {
-          ...updated,
-          lastAlertedShowIds: [...updated.lastAlertedShowIds]
-        };
-      }
-    }
-
-    const id = this.nextDateAlertId++;
-    const created: DateAlertRecord = {
-      ...alert,
-      id,
-      chatId: cid,
-      lastAlertedShowIds: [...alert.lastAlertedShowIds]
-    };
-    this.dateAlerts.set(id, created);
-    return {
-      ...created,
-      lastAlertedShowIds: [...created.lastAlertedShowIds]
-    };
-  }
-
-  async updateDateAlertShowIds(id: number, showIds: string[]): Promise<void> {
-    const existing = this.dateAlerts.get(id);
-    if (!existing) return;
-    this.dateAlerts.set(id, {
-      ...existing,
-      lastAlertedShowIds: [...showIds]
-    });
-  }
-
-  async deleteDateAlert(chatId: string, id: number): Promise<void> {
-    const existing = this.dateAlerts.get(id);
-    if (existing && existing.chatId === String(chatId)) {
-      this.dateAlerts.delete(id);
-    }
-  }
-
-  async deleteDateAlertByMovieDate(
-    chatId: string,
-    movieId: string,
-    targetDate: string
-  ): Promise<void> {
-    const cid = String(chatId);
-    for (const [id, existing] of this.dateAlerts.entries()) {
-      if (
-        existing.chatId === cid &&
-        existing.movieId === movieId &&
-        existing.targetDate === targetDate
-      ) {
-        this.dateAlerts.delete(id);
-      }
-    }
-  }
-
-  async pruneExpiredDateAlerts(beforeDate: string): Promise<void> {
-    for (const [id, existing] of this.dateAlerts.entries()) {
-      if (existing.targetDate < beforeDate) {
-        this.dateAlerts.delete(id);
       }
     }
   }

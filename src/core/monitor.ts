@@ -1,13 +1,11 @@
 import {
-  buildMovieUrl,
   buildShowBookingUrl,
   formatAlertDateLabel,
   formatSeatCountLabel,
   formatTime12h,
   getDhakaDateString,
   getSeatIntensity,
-  getSeatIntensityIcon,
-  isShowCurrentlyBookable
+  getSeatIntensityIcon
 } from "./bookability.js";
 import {
   CONSECUTIVE_ERROR_ALERT_THRESHOLD,
@@ -15,7 +13,8 @@ import {
   VENUES_SYNC_INTERVAL_MS
 } from "./constants.js";
 import { detectChanges } from "./diff.js";
-import { matchesSubscriberShowFilters } from "./filters.js";
+import type { ExternalNotifier } from "./external-alerts.js";
+import { matchesSubscriberAlertFilters } from "./filters.js";
 import type { KicholeClient } from "./kichole.js";
 import type {
   DetectedEvent,
@@ -31,6 +30,7 @@ export interface RunMonitorCheckInput {
   client: KicholeClient;
   storage: StorageAdapter;
   telegram?: TelegramNotifier | null;
+  external?: ExternalNotifier | null;
   nowUtcMs?: number;
   forceRun?: boolean;
 }
@@ -136,7 +136,6 @@ export async function runMonitorCheck(
     }
 
     const todayDhaka = getDhakaDateString(nowUtcMs, 0);
-    await input.storage.pruneExpiredDateAlerts(todayDhaka).catch(() => {});
 
     // Ensure owner chat is registered in subscribers if Telegram is configured
     const defaultChatId = input.telegram?.getDefaultChatId?.();
@@ -155,6 +154,8 @@ export async function runMonitorCheck(
           preferredTimeSlot: "all",
           weekendOnly: false,
           maxPriceBdt: null,
+          alertDisabledDates: [],
+          alertAllowedDates: [],
           notifyComingSoon: settings.notifyComingSoon,
           notifyNewShowtime: settings.notifyNewShowtime,
           notifyReopened: settings.notifyReopened,
@@ -173,149 +174,9 @@ export async function runMonitorCheck(
 
     const maxTelegramCallsPerRun = 35;
     let telegramCallsMade = 0;
-
-    // Priority Target Date Alerts (bypass weekend/watchlist/format/time/budget filters)
-    const targetAlertedShowIdsByChat = new Map<string, Set<string>>();
-    const activeDateAlerts = await input.storage.getActiveDateAlerts();
-    if (activeDateAlerts.length > 0 && input.telegram) {
-      const recipientsForDates: SubscriberRecord[] =
-        activeSubscribers.length > 0
-          ? activeSubscribers
-          : [
-              {
-                chatId: defaultChatId ?? "",
-                chatType: "private",
-                title: "Owner",
-                preferredBranchIds: settings.preferredBranchIds,
-                preferredSeatCount: settings.preferredSeatCount,
-                watchlistMovieIds: [],
-                watchlistOnly: false,
-                preferredFormat: "all",
-                preferredTimeSlot: "all",
-                weekendOnly: false,
-                maxPriceBdt: null,
-                notifyComingSoon: settings.notifyComingSoon,
-                notifyNewShowtime: settings.notifyNewShowtime,
-                notifyReopened: settings.notifyReopened,
-                isActive: true,
-                createdAt: startedAt,
-                updatedAt: startedAt
-              }
-            ];
-      const subByChat = new Map(recipientsForDates.map((s) => [s.chatId, s]));
-      const movieById = new Map(currMovies.map((m) => [m.id, m]));
-      const venueById = new Map(venues.map((v) => [v.id, v]));
-
-      for (const alert of activeDateAlerts) {
-        if (alert.targetDate < todayDhaka) continue;
-        if (telegramCallsMade >= maxTelegramCallsPerRun) break;
-        const sub = subByChat.get(alert.chatId);
-        if (!sub || !sub.isActive) continue;
-
-        const alreadyAlerted = new Set(alert.lastAlertedShowIds);
-        const branchSet =
-          sub.preferredBranchIds.length > 0
-            ? new Set(sub.preferredBranchIds)
-            : null;
-
-        const newTargetShows = currShows
-          .filter(
-            (s) =>
-              s.movieId === alert.movieId &&
-              s.showDate === alert.targetDate &&
-              isShowCurrentlyBookable(s, nowUtcMs) &&
-              (!branchSet || branchSet.has(s.venueId)) &&
-              !alreadyAlerted.has(s.id)
-          )
-          .sort((a, b) =>
-            a.showTime !== b.showTime
-              ? a.showTime.localeCompare(b.showTime)
-              : a.id.localeCompare(b.id)
-          );
-
-        if (newTargetShows.length === 0) continue;
-
-        const movie = movieById.get(alert.movieId) ?? {
-          id: alert.movieId,
-          slug: alert.movieId,
-          titleEn: alert.movieTitle,
-          titleBn: alert.movieTitle,
-          synopsisEn: "",
-          posterUrl: null,
-          trailerUrl: null,
-          releaseDate: alert.targetDate,
-          localReleaseDate: alert.targetDate,
-          bdReleaseMode: null,
-          releaseClassification: "Released",
-          language: "en",
-          certificate: "",
-          genres: [],
-          duration: 0,
-          firstSeenAt: startedAt,
-          lastSeenAt: startedAt,
-          wasEverBookable: true
-        };
-
-        const venuesSubset: Record<string, (typeof venues)[number]> = {};
-        for (const s of newTargetShows) {
-          const v = venueById.get(s.venueId);
-          if (v) venuesSubset[v.id] = v;
-        }
-
-        const dedupeKey = `date_alert:${alert.chatId}:${alert.movieId}:${alert.targetDate}:${newTargetShows.map((s) => s.id).sort().join(",")}`;
-        const targetEvent: DetectedEvent = {
-          dedupeKey,
-          eventType: "movie_bookable",
-          movie,
-          shows: newTargetShows,
-          venuesById: venuesSubset,
-          bookingUrl: buildShowBookingUrl(newTargetShows[0]!.id),
-          summary: `Target date ${alert.targetDate} open for ${movie.titleEn}: ${newTargetShows.length} show(s)`,
-          isWatchlistHit: sub.watchlistMovieIds.includes(alert.movieId),
-          targetDateHit: alert.targetDate
-        };
-
-        try {
-          telegramCallsMade++;
-          await input.telegram.sendDetectedEvent(targetEvent, sub.chatId);
-          notificationsSent++;
-
-          const mergedIds = Array.from(
-            new Set([...alert.lastAlertedShowIds, ...newTargetShows.map((s) => s.id)])
-          );
-          await input.storage.updateDateAlertShowIds(alert.id, mergedIds);
-
-          let chatSentSet = targetAlertedShowIdsByChat.get(sub.chatId);
-          if (!chatSentSet) {
-            chatSentSet = new Set<string>();
-            targetAlertedShowIdsByChat.set(sub.chatId, chatSentSet);
-          }
-          for (const s of newTargetShows) {
-            chatSentSet.add(s.id);
-          }
-
-          await input.storage.insertNotification({
-            dedupeKey,
-            eventType: "movie_bookable",
-            movieId: movie.id,
-            movieTitle: movie.titleEn,
-            venueIds: Array.from(new Set(newTargetShows.map((s) => s.venueId))),
-            showIds: newTargetShows.map((s) => s.id),
-            summary: targetEvent.summary,
-            bookingUrl: buildMovieUrl(movie.slug),
-            status: "sent",
-            errorMessage: null,
-            createdAt: startedAt
-          });
-        } catch (err) {
-          if (isPermanentChatError(err)) {
-            await input.storage
-              .updateSubscriber(sub.chatId, { isActive: false })
-              .catch(() => {});
-          }
-        }
-      }
-    }
+    const activeExternalDates = new Set(
+      (settings.externalAlertDates ?? []).filter((d) => d >= todayDhaka)
+    );
 
     for (const event of eventsToDispatch) {
       const alreadySent = await input.storage.hasNotificationKey(event.dedupeKey);
@@ -343,6 +204,8 @@ export async function runMonitorCheck(
                   preferredTimeSlot: "all",
                   weekendOnly: false,
                   maxPriceBdt: null,
+                  alertDisabledDates: [],
+                  alertAllowedDates: [],
                   notifyComingSoon: settings.notifyComingSoon,
                   notifyNewShowtime: settings.notifyNewShowtime,
                   notifyReopened: settings.notifyReopened,
@@ -371,13 +234,17 @@ export async function runMonitorCheck(
             continue;
           }
 
+          if (
+            event.eventType === "new_coming_soon" &&
+            sub.alertAllowedDates.length > 0
+          ) {
+            continue;
+          }
+
           let subShows = event.shows;
           if (event.shows.length > 0) {
-            const alreadyTargetAlerted = targetAlertedShowIdsByChat.get(sub.chatId);
-            subShows = event.shows.filter(
-              (s) =>
-                matchesSubscriberShowFilters(s, sub) &&
-                (!alreadyTargetAlerted || !alreadyTargetAlerted.has(s.id))
+            subShows = event.shows.filter((s) =>
+              matchesSubscriberAlertFilters(s, sub)
             );
             if (subShows.length === 0) {
               continue;
@@ -434,6 +301,105 @@ export async function runMonitorCheck(
         errorMessage: status === "failed" ? lastError : null,
         createdAt: startedAt
       });
+
+      // Specific-Day External Alerts (Free Email / WhatsApp)
+      if (
+        input.external &&
+        activeExternalDates.size > 0 &&
+        event.eventType !== "new_coming_soon" &&
+        event.shows.length > 0
+      ) {
+        const extShows = event.shows.filter(
+          (s) =>
+            activeExternalDates.has(s.showDate) &&
+            (settings.preferredBranchIds.length === 0 ||
+              settings.preferredBranchIds.includes(s.venueId))
+        );
+        if (extShows.length > 0) {
+          const extEvent: DetectedEvent = {
+            ...event,
+            shows: extShows,
+            bookingUrl: buildShowBookingUrl(extShows[0]!.id)
+          };
+
+          if (settings.emailAlertsEnabled && input.external.isEmailConfigured()) {
+            const emailKey = `ext_email:${event.dedupeKey}`;
+            if (!(await input.storage.hasNotificationKey(emailKey))) {
+              try {
+                await input.external.sendEmailEvent(extEvent);
+                notificationsSent++;
+                await input.storage.insertNotification({
+                  dedupeKey: emailKey,
+                  eventType: "external_email",
+                  movieId: event.movie.id,
+                  movieTitle: event.movie.titleEn,
+                  venueIds: Array.from(new Set(extShows.map((s) => s.venueId))),
+                  showIds: extShows.map((s) => s.id),
+                  summary: `Email alert sent for ${extShows.length} show(s)`,
+                  bookingUrl: extEvent.bookingUrl,
+                  status: "sent",
+                  errorMessage: null,
+                  createdAt: startedAt
+                });
+              } catch (err) {
+                await input.storage.insertNotification({
+                  dedupeKey: emailKey,
+                  eventType: "external_email",
+                  movieId: event.movie.id,
+                  movieTitle: event.movie.titleEn,
+                  venueIds: Array.from(new Set(extShows.map((s) => s.venueId))),
+                  showIds: extShows.map((s) => s.id),
+                  summary: `Email alert failed for ${extShows.length} show(s)`,
+                  bookingUrl: extEvent.bookingUrl,
+                  status: "failed",
+                  errorMessage: err instanceof Error ? err.message : String(err),
+                  createdAt: startedAt
+                });
+              }
+            }
+          }
+
+          if (
+            settings.whatsappAlertsEnabled &&
+            input.external.isWhatsAppConfigured()
+          ) {
+            const waKey = `ext_whatsapp:${event.dedupeKey}`;
+            if (!(await input.storage.hasNotificationKey(waKey))) {
+              try {
+                await input.external.sendWhatsAppEvent(extEvent);
+                notificationsSent++;
+                await input.storage.insertNotification({
+                  dedupeKey: waKey,
+                  eventType: "external_whatsapp",
+                  movieId: event.movie.id,
+                  movieTitle: event.movie.titleEn,
+                  venueIds: Array.from(new Set(extShows.map((s) => s.venueId))),
+                  showIds: extShows.map((s) => s.id),
+                  summary: `WhatsApp alert sent for ${extShows.length} show(s)`,
+                  bookingUrl: extEvent.bookingUrl,
+                  status: "sent",
+                  errorMessage: null,
+                  createdAt: startedAt
+                });
+              } catch (err) {
+                await input.storage.insertNotification({
+                  dedupeKey: waKey,
+                  eventType: "external_whatsapp",
+                  movieId: event.movie.id,
+                  movieTitle: event.movie.titleEn,
+                  venueIds: Array.from(new Set(extShows.map((s) => s.venueId))),
+                  showIds: extShows.map((s) => s.id),
+                  summary: `WhatsApp alert failed for ${extShows.length} show(s)`,
+                  bookingUrl: extEvent.bookingUrl,
+                  status: "failed",
+                  errorMessage: err instanceof Error ? err.message : String(err),
+                  createdAt: startedAt
+                });
+              }
+            }
+          }
+        }
+      }
     }
 
     // Evaluate specific show watches ("Filling Fast" & sold-out -> reopened seat drops)

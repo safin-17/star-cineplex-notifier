@@ -10,6 +10,7 @@ import {
   formatPriceBdt,
   formatSeatCountLabel,
   formatTime12h,
+  getDhakaDateString,
   getDhakaWeekDates,
   getSeatIntensity,
   getSeatIntensityIcon,
@@ -19,11 +20,11 @@ import {
 } from "../core/bookability.js";
 import {
   describeActiveFilters,
+  describeAlertDayFilter,
   hasActiveExtraFilters,
   matchesSubscriberShowFilters
 } from "../core/filters.js";
 import type {
-  DateAlertRecord,
   DetectedEvent,
   MonitorSettings,
   MovieRecord,
@@ -63,9 +64,6 @@ function visibleLength(html: string): number {
 }
 
 function eventHeader(event: DetectedEvent): string {
-  if (event.targetDateHit) {
-    return `🚨 <b>TARGET DATE OPEN · ${escapeHtml(formatAlertDateLabel(event.targetDateHit))}</b>`;
-  }
   const star = event.isWatchlistHit ? "⭐ " : "";
   switch (event.eventType) {
     case "movie_bookable":
@@ -102,14 +100,14 @@ export function formatEventMessage(
     if (quoteLines.length > 0) {
       lines.push(`<blockquote>${quoteLines.join("\n")}</blockquote>`);
     }
-    lines.push("<i>Tap below to set a target date alert</i>");
+    lines.push("<i>Tap below to configure alert days or view movie</i>");
 
     return {
       text: lines.join("\n"),
       photoUrl: movie.posterUrl,
       inlineKeyboard: [
         [
-          { text: "📅 Set Date Alert", callback_data: `dapick:${movie.id}` },
+          { text: "📅 Alert Days", callback_data: "nav:days" },
           { text: "🎬 View Movie", url: buildMovieUrl(movie.slug) }
         ]
       ]
@@ -264,14 +262,17 @@ export function formatSettingsHubMessage(input: {
   venues: VenueRecord[];
   settings: MonitorSettings;
   isOwner: boolean;
+  nowUtcMs?: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
   const { subscriber, venues, settings, isOwner } = input;
+  const todayDhaka = getDhakaDateString(input.nowUtcMs ?? Date.now(), 0);
   const filterSummary = describeActiveFilters(subscriber, venues);
+  const daySummary = describeAlertDayFilter(subscriber, todayDhaka);
 
   const text = [
     "⚙️ <b>Settings &amp; Tools</b>",
     ALERT_DIVIDER,
-    `<blockquote>• <b>Filters:</b> ${escapeHtml(filterSummary)}\n• <b>Monitor:</b> ${settings.enabled ? "🟢 Active" : "⏸ Paused"} (every ${settings.intervalMinutes} min)</blockquote>`
+    `<blockquote>• <b>Filters:</b> ${escapeHtml(filterSummary)}\n• <b>Alert Days:</b> ${escapeHtml(daySummary)}\n• <b>Monitor:</b> ${settings.enabled ? "🟢 Active" : "⏸ Paused"} (every ${settings.intervalMinutes} min)</blockquote>`
   ].join("\n");
 
   const inlineKeyboard: TelegramInlineKeyboard = [
@@ -280,19 +281,24 @@ export function formatSettingsHubMessage(input: {
       { text: "🎛 Filters", callback_data: "nav:filters" }
     ],
     [
-      { text: "📅 Date Alerts", callback_data: "nav:datealerts" },
+      { text: "📅 Alert Days", callback_data: "nav:days" },
       { text: "📣 Coming Soon", callback_data: "nav:comingsoon" }
     ],
     [
       { text: "📊 Monitor Status", callback_data: "nav:status" },
       ...(isOwner
-        ? [
+        ? [{ text: "📨 Email & WhatsApp", callback_data: "nav:extalerts" }]
+        : [])
+    ],
+    ...(isOwner
+      ? [
+          [
             settings.enabled
               ? { text: "⏸ Pause Monitor", callback_data: "monitor:pause" }
               : { text: "▶️ Resume Monitor", callback_data: "monitor:resume" }
           ]
-        : [])
-    ],
+        ]
+      : []),
     ...buildQuickNavRows("settings")
   ];
 
@@ -609,7 +615,7 @@ export function formatMovieShowtimesMessage(input: {
       text: inWatchlist ? "✅ Watchlist" : "⭐ Watchlist",
       callback_data: `witog:${movie.id}`
     },
-    { text: "📅 Alert Date", callback_data: `dapick:${movie.id}` },
+    { text: "📅 Alert Days", callback_data: "nav:days" },
     { text: "👀 Watch Show", callback_data: `swpick:${activeDate}:${movie.id}` }
   ]);
   inlineKeyboard.push([
@@ -681,7 +687,6 @@ export function formatWeekScheduleMessage(input: {
   shows: ShowRecord[];
   venues: VenueRecord[];
   subscriber?: SubscriberRecord;
-  dateAlerts?: DateAlertRecord[];
   preferredBranchIds: string[];
   preferredSeatCount: number;
   selectedDate: string | null;
@@ -693,9 +698,7 @@ export function formatWeekScheduleMessage(input: {
     shows,
     venues,
     subscriber,
-    dateAlerts = [],
     preferredBranchIds,
-    preferredSeatCount,
     selectedDate,
     visibilityHorizonDays,
     nowUtcMs
@@ -758,13 +761,6 @@ export function formatWeekScheduleMessage(input: {
     dayTabs.slice(4, 7)
   ];
 
-  const alertsByDate = new Map<string, DateAlertRecord[]>();
-  for (const a of dateAlerts) {
-    const list = alertsByDate.get(a.targetDate) ?? [];
-    list.push(a);
-    alertsByDate.set(a.targetDate, list);
-  }
-
   // Mode A: 7-Day Overview
   if (!selectedDate) {
     const horizonText =
@@ -786,15 +782,10 @@ export function formatWeekScheduleMessage(input: {
         human === "Today" || human === "Tomorrow"
           ? `${human} (${formatDateDdMm(d.date)})`
           : `${d.dayShort} ${formatDateDdMm(d.date)}`;
-      const dayAlerts = alertsByDate.get(d.date) ?? [];
-      const alertBadge =
-        dayAlerts.length > 0
-          ? ` · 🚨 ${dayAlerts.map((a) => escapeHtml(a.movieTitle)).join(", ")}`
-          : "";
       if (dayShows.length > 0) {
         const mCount = new Set(dayShows.map((s) => s.movieId)).size;
         quoteLines.push(
-          `✅ <b>${escapeHtml(dayDisplay)}</b> — ${mCount} movie(s), ${dayShows.length} shows${alertBadge}`
+          `✅ <b>${escapeHtml(dayDisplay)}</b> — ${mCount} movie(s), ${dayShows.length} shows`
         );
       } else {
         const releasing = movies.filter(
@@ -807,7 +798,7 @@ export function formatWeekScheduleMessage(input: {
             ? ` (Expected: ${releasing.map((m) => escapeHtml(m.titleEn)).join(", ")})`
             : "";
         quoteLines.push(
-          `⏳ <b>${escapeHtml(dayDisplay)}</b> — Not published${relNote}${alertBadge}`
+          `⏳ <b>${escapeHtml(dayDisplay)}</b> — Not published${relNote}`
         );
       }
     }
@@ -941,18 +932,12 @@ export function formatWatchlistMessage(input: {
   venues: VenueRecord[];
   subscriber: SubscriberRecord;
   watchedShows: ShowWatchRecord[];
-  dateAlerts?: DateAlertRecord[];
   nowUtcMs?: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
-  const {
-    movies,
-    shows,
-    venues,
-    subscriber,
-    watchedShows,
-    dateAlerts = []
-  } = input;
+  const { movies, shows, venues, subscriber, watchedShows } = input;
   const nowUtcMs = input.nowUtcMs ?? Date.now();
+  const todayDhaka = getDhakaDateString(nowUtcMs, 0);
+  const dayFilterLabel = describeAlertDayFilter(subscriber, todayDhaka);
   const watchedSet = new Set(subscriber.watchlistMovieIds);
   const showMap = new Map(shows.map((s) => [s.id, s]));
   const movieMap = new Map(movies.map((m) => [m.id, m]));
@@ -978,19 +963,11 @@ export function formatWatchlistMessage(input: {
 
   const lines = [
     "⭐ <b>Watchlist &amp; Alerts</b>",
-    `• <b>Mode:</b> ${subscriber.watchlistOnly ? "🔒 Watchlist-Only" : "🔔 All Releases"}`,
+    `• <b>Mode:</b> ${subscriber.watchlistOnly ? "🔒 Watchlist-Only" : "🔔 All Releases"} · <b>Days:</b> ${escapeHtml(dayFilterLabel)}`,
     ALERT_DIVIDER
   ];
 
   const quoteLines: string[] = [];
-  if (dateAlerts.length > 0) {
-    quoteLines.push(`🚨 <b>Target Date Alerts (${dateAlerts.length}):</b>`);
-    for (const a of dateAlerts.slice(0, 6)) {
-      quoteLines.push(
-        `  • <b>${escapeHtml(a.movieTitle)}</b> · ${escapeHtml(formatAlertDateLabel(a.targetDate))}`
-      );
-    }
-  }
 
   if (watchedSet.size === 0) {
     quoteLines.push("<i>No movies starred yet. Tap any movie below to watch:</i>");
@@ -1030,8 +1007,8 @@ export function formatWatchlistMessage(input: {
         callback_data: "wonly:toggle"
       },
       {
-        text: `📅 Date Alerts (${dateAlerts.length})`,
-        callback_data: "nav:datealerts"
+        text: "📅 Alert Days",
+        callback_data: "nav:days"
       }
     ]
   ];
@@ -1220,7 +1197,7 @@ export function formatMovieInfoMessage(input: {
   inlineKeyboard.push(actionRow);
 
   inlineKeyboard.push([
-    { text: "📅 Alert Specific Date", callback_data: `dapick:${movie.id}` },
+    { text: "📅 Alert Days", callback_data: "nav:days" },
     { text: "🎬 Star Cineplex Page", url: buildMovieUrl(movie.slug) }
   ]);
   inlineKeyboard.push(...buildQuickNavRows());
@@ -1270,99 +1247,136 @@ export function formatBranchesMessage(
   return { text: lines.join("\n"), inlineKeyboard };
 }
 
-export function formatDateAlertsMessage(input: {
-  dateAlerts: DateAlertRecord[];
-  movies: MovieRecord[];
-  shows: ShowRecord[];
+export function formatAlertDaysMessage(input: {
+  subscriber: SubscriberRecord;
+  mode: "mute" | "only";
   nowUtcMs: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
-  const { dateAlerts, movies, shows, nowUtcMs } = input;
-  const bookableIds = new Set(
-    shows.filter((s) => isShowCurrentlyBookable(s, nowUtcMs)).map((s) => s.movieId)
-  );
-  const candidates = movies
-    .filter((m) => isComingSoonMovie(m) || bookableIds.has(m.id))
-    .sort((a, b) => a.titleEn.localeCompare(b.titleEn));
-
-  const lines = [
-    "📅 <b>Target Date Alerts</b>",
-    ALERT_DIVIDER
-  ];
-
-  const quoteLines: string[] = [];
-  if (dateAlerts.length === 0) {
-    quoteLines.push(
-      "<i>No active target date alerts.</i>",
-      "Pick a movie below or send <code>/datealert 24/12 doomsday</code> so you never miss a specific day's release."
-    );
-  } else {
-    for (const a of dateAlerts) {
-      const sentNote =
-        a.lastAlertedShowIds.length > 0
-          ? ` (${a.lastAlertedShowIds.length} show${a.lastAlertedShowIds.length === 1 ? "" : "s"} alerted)`
-          : " (watching)";
-      quoteLines.push(
-        `🚨 <b>${escapeHtml(a.movieTitle)}</b> · ${escapeHtml(formatAlertDateLabel(a.targetDate))}${sentNote}`
-      );
-    }
-  }
-  lines.push(
-    `<blockquote>${quoteLines.join("\n")}</blockquote>`,
-    "<i>Date alerts bypass weekend/watchlist filters and fire immediately when shows open.</i>"
-  );
-
-  const inlineKeyboard: TelegramInlineKeyboard = [];
-  for (const a of dateAlerts.slice(0, 5)) {
-    inlineKeyboard.push([
-      {
-        text: `❌ ${truncateLabel(a.movieTitle, 20)} · ${formatDateDdMm(a.targetDate)}`,
-        callback_data: `dadel:${a.id}`
-      }
-    ]);
-  }
-
-  const movieBtns: TelegramInlineButton[] = candidates.slice(0, 10).map((m) => ({
-    text: `📅 ${truncateLabel(m.titleEn, 22)}`,
-    callback_data: `dapick:${m.id}`
-  }));
-  for (let i = 0; i < movieBtns.length; i += 2) {
-    inlineKeyboard.push(movieBtns.slice(i, i + 2));
-  }
-
-  inlineKeyboard.push(...buildQuickNavRows("watch"));
-  return { text: lines.join("\n"), inlineKeyboard };
-}
-
-export function formatDateAlertPickerMessage(input: {
-  movie: MovieRecord;
-  existingDates: Set<string>;
-  nowUtcMs: number;
-}): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
-  const { movie, existingDates, nowUtcMs } = input;
+  const { subscriber, mode, nowUtcMs } = input;
+  const todayDhaka = getDhakaDateString(nowUtcMs, 0);
   const days = getDhakaWeekDates(nowUtcMs, 14);
+  const disabledSet = new Set(subscriber.alertDisabledDates ?? []);
+  const allowedSet = new Set(subscriber.alertAllowedDates ?? []);
+  const summary = describeAlertDayFilter(subscriber, todayDhaka);
 
   const lines = [
-    `📅 <b>Pick Target Date · ${escapeHtml(movie.titleEn)}</b>`,
+    "📅 <b>Alert Day Filter</b>",
     ALERT_DIVIDER,
-    `<blockquote>Tap any date below to arm or disarm a priority <b>🚨 TARGET DATE OPEN</b> alert for this movie.</blockquote>`
+    `<blockquote>• <b>Active Rule:</b> ${escapeHtml(summary)}\n• <b>Mode:</b> ${mode === "only" ? "🎯 Only Selected Days" : "🔕 Mute Specific Days"}</blockquote>`,
+    mode === "only"
+      ? "<i>Tap dates below to receive alerts ONLY on those days (overrides Weekend Only):</i>"
+      : "<i>Tap any date below to mute/unmute ticket alerts for that day:</i>"
   ];
 
-  const inlineKeyboard: TelegramInlineKeyboard = [];
+  const inlineKeyboard: TelegramInlineKeyboard = [
+    [
+      {
+        text: `${mode === "mute" ? "• " : ""}🔕 Mute Days`,
+        callback_data: "daym:mute"
+      },
+      {
+        text: `${mode === "only" ? "• " : ""}🎯 Only Selected`,
+        callback_data: "daym:only"
+      }
+    ]
+  ];
+
   const btns: TelegramInlineButton[] = days.map((d) => {
-    const active = existingDates.has(d.date);
+    if (mode === "only") {
+      const selected = allowedSet.has(d.date);
+      return {
+        text: `${selected ? "🎯 " : "⬜ "}${d.dayShort} ${formatDateDdMm(d.date)}`,
+        callback_data: `dayo:${d.date}`
+      };
+    }
+    const muted = disabledSet.has(d.date);
     return {
-      text: `${active ? "🚨 " : ""}${d.dayShort} ${formatDateDdMm(d.date)}`,
-      callback_data: `daset:${d.date}:${movie.id}`
+      text: `${muted ? "🔕 " : "✅ "}${d.dayShort} ${formatDateDdMm(d.date)}`,
+      callback_data: `dayx:${d.date}`
     };
   });
+
   for (let i = 0; i < btns.length; i += 3) {
     inlineKeyboard.push(btns.slice(i, i + 3));
   }
 
   inlineKeyboard.push([
-    { text: "« Date Alerts", callback_data: "nav:datealerts" },
-    { text: "« Movies", callback_data: "nav:movies" }
+    { text: "🔕 Mute Today", callback_data: "day:mutetoday" },
+    { text: "♻️ All Days", callback_data: "day:reset" }
   ]);
+  inlineKeyboard.push(...buildQuickNavRows("watch"));
+
+  return { text: lines.join("\n"), inlineKeyboard };
+}
+
+export function formatExternalAlertsMessage(input: {
+  settings: MonitorSettings;
+  emailConfigured: boolean;
+  emailProvider: string | null;
+  whatsappConfigured: boolean;
+  nowUtcMs: number;
+}): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
+  const {
+    settings,
+    emailConfigured,
+    emailProvider,
+    whatsappConfigured,
+    nowUtcMs
+  } = input;
+  const todayDhaka = getDhakaDateString(nowUtcMs, 0);
+  const days = getDhakaWeekDates(nowUtcMs, 14);
+  const activeDates = (settings.externalAlertDates ?? [])
+    .filter((d) => d >= todayDhaka)
+    .sort();
+  const activeSet = new Set(activeDates);
+
+  const emailStatus = emailConfigured
+    ? `${settings.emailAlertsEnabled ? "🟢 ON" : "⏸ OFF"} (${emailProvider})`
+    : "⚪ Not configured";
+  const waStatus = whatsappConfigured
+    ? settings.whatsappAlertsEnabled
+      ? "🟢 ON (CallMeBot)"
+      : "⏸ OFF (CallMeBot)"
+    : "⚪ Not configured";
+  const dateSummary =
+    activeDates.length > 0
+      ? activeDates.map((d) => formatAlertDateLabel(d)).join(", ")
+      : "None selected";
+
+  const lines = [
+    "📨 <b>Specific-Day Email &amp; WhatsApp</b>",
+    ALERT_DIVIDER,
+    `<blockquote>• <b>Email:</b> ${escapeHtml(emailStatus)}\n• <b>WhatsApp:</b> ${escapeHtml(waStatus)}\n• <b>Target Dates:</b> ${escapeHtml(dateSummary)}</blockquote>`,
+    "<i>Tap dates below to toggle Email/WhatsApp delivery for those specific days ($0/mo free tier):</i>"
+  ];
+
+  const inlineKeyboard: TelegramInlineKeyboard = [
+    [
+      {
+        text: `📧 Email: ${settings.emailAlertsEnabled ? "ON" : "OFF"}`,
+        callback_data: "ext:email:toggle"
+      },
+      {
+        text: `💬 WhatsApp: ${settings.whatsappAlertsEnabled ? "ON" : "OFF"}`,
+        callback_data: "ext:wa:toggle"
+      }
+    ]
+  ];
+
+  const btns: TelegramInlineButton[] = days.map((d) => ({
+    text: `${activeSet.has(d.date) ? "📨 " : "⬜ "}${d.dayShort} ${formatDateDdMm(d.date)}`,
+    callback_data: `extd:${d.date}`
+  }));
+  for (let i = 0; i < btns.length; i += 3) {
+    inlineKeyboard.push(btns.slice(i, i + 3));
+  }
+
+  inlineKeyboard.push([
+    { text: "🧪 Test Email", callback_data: "ext:test:email" },
+    { text: "🧪 Test WhatsApp", callback_data: "ext:test:wa" },
+    { text: "♻️ Clear", callback_data: "ext:clear" }
+  ]);
+  inlineKeyboard.push(...buildQuickNavRows("settings"));
 
   return { text: lines.join("\n"), inlineKeyboard };
 }
@@ -1378,7 +1392,7 @@ export function formatHelpMessage(isOwner = true): string {
     "/comingsoon — Upcoming movies",
     "",
     "<b>Alerts &amp; Filters:</b>",
-    "/datealert &lt;DD/MM&gt; &lt;movie&gt; — Alert for a specific day (e.g. <code>/datealert 24/12 doomsday</code>)",
+    "/alertdays — Mute any day or filter ONLY specific days (e.g. <code>/alertdays only 24/12</code>, <code>/alertdays mute today</code>)",
     "/watch — Watchlist &amp; show alerts",
     "/filters — Format, time, weekend &amp; budget filters",
     "/branches — Filter cinema branches",
@@ -1391,6 +1405,7 @@ export function formatHelpMessage(isOwner = true): string {
     lines.push(
       "",
       "<b>Admin:</b>",
+      "/extalert — Specific-day Email &amp; WhatsApp alerts",
       "/pause | /resume — Global monitor control",
       "/interval &lt;1|2|3|5|10&gt; — Check interval (min)",
       "/check — Run immediate check",

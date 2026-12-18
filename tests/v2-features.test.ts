@@ -409,7 +409,10 @@ describe("v2 feature pack", () => {
         lastDetectedUpdateAt: null,
         lastVenuesSyncAt: NOW_ISO,
         visibilityHorizonDays: 2,
-        consecutiveErrors: 0
+        consecutiveErrors: 0,
+        externalAlertDates: [],
+        emailAlertsEnabled: true,
+        whatsappAlertsEnabled: true
       },
       isInitialSeed: false,
       nowUtcMs: afternoonUtc
@@ -432,6 +435,8 @@ describe("v2 feature pack", () => {
       preferredTimeSlot: "all",
       weekendOnly: false,
       maxPriceBdt: null,
+      alertDisabledDates: [],
+      alertAllowedDates: [],
       notifyComingSoon: true,
       notifyNewShowtime: true,
       notifyReopened: true,

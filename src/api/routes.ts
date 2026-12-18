@@ -5,6 +5,10 @@ import {
   isComingSoonMovie,
   isShowCurrentlyBookable
 } from "../core/bookability.js";
+import type {
+  ExternalAlertEnv,
+  ExternalNotifier
+} from "../core/external-alerts.js";
 import type { KicholeClient } from "../core/kichole.js";
 import { runMonitorCheck } from "../core/monitor.js";
 import { findBestMiddleSeats } from "../core/seats.js";
@@ -12,7 +16,7 @@ import type { MonitorSettings, ShowRecord } from "../core/types.js";
 import type { StorageAdapter } from "../db/interface.js";
 import type { TelegramClient } from "../telegram/client.js";
 
-export interface ApiEnv {
+export interface ApiEnv extends ExternalAlertEnv {
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
   DASHBOARD_ADMIN_TOKEN?: string;
@@ -63,7 +67,8 @@ export async function handleApiRequest(
   env: ApiEnv,
   storage: StorageAdapter,
   client: KicholeClient,
-  telegram: TelegramClient | null
+  telegram: TelegramClient | null,
+  external: ExternalNotifier | null = null
 ): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -260,7 +265,16 @@ export async function handleApiRequest(
       storage.getSettings(),
       storage.getVenues()
     ]);
-    return jsonResponse({ settings, venues, telegramConfigured });
+    return jsonResponse({
+      settings,
+      venues,
+      telegramConfigured,
+      external: {
+        emailConfigured: external?.isEmailConfigured() ?? false,
+        emailProvider: external?.getEmailProvider() ?? null,
+        whatsappConfigured: external?.isWhatsAppConfigured() ?? false
+      }
+    });
   }
 
   // GET /api/shows/:showId/best-seats
@@ -382,6 +396,44 @@ export async function handleApiRequest(
       patch.notifyReopened = body.notifyReopened;
     }
 
+    if ("emailAlertsEnabled" in body) {
+      if (typeof body.emailAlertsEnabled !== "boolean") {
+        return jsonResponse(
+          { error: "emailAlertsEnabled must be boolean" },
+          400
+        );
+      }
+      patch.emailAlertsEnabled = body.emailAlertsEnabled;
+    }
+
+    if ("whatsappAlertsEnabled" in body) {
+      if (typeof body.whatsappAlertsEnabled !== "boolean") {
+        return jsonResponse(
+          { error: "whatsappAlertsEnabled must be boolean" },
+          400
+        );
+      }
+      patch.whatsappAlertsEnabled = body.whatsappAlertsEnabled;
+    }
+
+    if ("externalAlertDates" in body) {
+      if (!Array.isArray(body.externalAlertDates)) {
+        return jsonResponse(
+          { error: "externalAlertDates must be an array of YYYY-MM-DD" },
+          400
+        );
+      }
+      const validDates = Array.from(
+        new Set(
+          body.externalAlertDates.filter(
+            (d): d is string =>
+              typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.trim())
+          )
+        )
+      ).sort();
+      patch.externalAlertDates = validDates;
+    }
+
     const updated = await storage.updateSettings(patch);
     if (env.TELEGRAM_CHAT_ID) {
       await storage
@@ -406,9 +458,53 @@ export async function handleApiRequest(
       client,
       storage,
       telegram,
+      external,
       forceRun: true
     });
     return jsonResponse({ ok: result.status !== "error", result });
+  }
+
+  // POST /api/external/test
+  if (request.method === "POST" && path === "/api/external/test") {
+    const authErr = checkAdminAuth(request, env);
+    if (authErr) return authErr;
+
+    const body = (await request.json().catch(() => null)) as {
+      channel?: string;
+    } | null;
+    const channel = body?.channel;
+    if (!external) {
+      return jsonResponse({ error: "External alerts not initialized" }, 503);
+    }
+
+    try {
+      if (channel === "email") {
+        if (!external.isEmailConfigured()) {
+          return jsonResponse(
+            { ok: false, error: "Email secrets are not configured on Worker" },
+            400
+          );
+        }
+        await external.sendTestEmail();
+        return jsonResponse({ ok: true, channel: "email" });
+      }
+      if (channel === "whatsapp") {
+        if (!external.isWhatsAppConfigured()) {
+          return jsonResponse(
+            { ok: false, error: "CallMeBot WhatsApp secrets are not configured on Worker" },
+            400
+          );
+        }
+        await external.sendTestWhatsApp();
+        return jsonResponse({ ok: true, channel: "whatsapp" });
+      }
+      return jsonResponse({ error: "channel must be 'email' or 'whatsapp'" }, 400);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        502
+      );
+    }
   }
 
   // POST /api/telegram/test

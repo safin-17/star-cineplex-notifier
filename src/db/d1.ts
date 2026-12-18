@@ -1,6 +1,5 @@
 import type {
   CheckRunRecord,
-  DateAlertRecord,
   FormatFilter,
   MonitorSettings,
   MovieRecord,
@@ -26,7 +25,10 @@ const DEFAULT_SETTINGS: MonitorSettings = {
   lastDetectedUpdateAt: null,
   lastVenuesSyncAt: null,
   visibilityHorizonDays: 2,
-  consecutiveErrors: 0
+  consecutiveErrors: 0,
+  externalAlertDates: [],
+  emailAlertsEnabled: true,
+  whatsappAlertsEnabled: true
 };
 
 function chunkArray<T>(items: T[], size: number): T[][] {
@@ -112,7 +114,16 @@ export class D1StorageAdapter implements StorageAdapter {
         DEFAULT_SETTINGS.visibilityHorizonDays
       ),
       consecutiveErrors:
-        parseIntOrNull(map.get("consecutive_errors"), 0) ?? 0
+        parseIntOrNull(map.get("consecutive_errors"), 0) ?? 0,
+      externalAlertDates: parseJsonStringArray(map.get("external_alert_dates")),
+      emailAlertsEnabled: parseBool(
+        map.get("email_alerts_enabled"),
+        DEFAULT_SETTINGS.emailAlertsEnabled
+      ),
+      whatsappAlertsEnabled: parseBool(
+        map.get("whatsapp_alerts_enabled"),
+        DEFAULT_SETTINGS.whatsappAlertsEnabled
+      )
     };
   }
 
@@ -181,6 +192,24 @@ export class D1StorageAdapter implements StorageAdapter {
     }
     if (patch.consecutiveErrors !== undefined) {
       entries.push(["consecutive_errors", String(patch.consecutiveErrors)]);
+    }
+    if (patch.externalAlertDates !== undefined) {
+      entries.push([
+        "external_alert_dates",
+        JSON.stringify(patch.externalAlertDates)
+      ]);
+    }
+    if (patch.emailAlertsEnabled !== undefined) {
+      entries.push([
+        "email_alerts_enabled",
+        patch.emailAlertsEnabled ? "true" : "false"
+      ]);
+    }
+    if (patch.whatsappAlertsEnabled !== undefined) {
+      entries.push([
+        "whatsapp_alerts_enabled",
+        patch.whatsappAlertsEnabled ? "true" : "false"
+      ]);
     }
 
     if (entries.length > 0) {
@@ -668,6 +697,8 @@ export class D1StorageAdapter implements StorageAdapter {
     preferred_time_slot: string;
     weekend_only: number;
     max_price_bdt: number | null;
+    alert_disabled_dates?: string;
+    alert_allowed_dates?: string;
     notify_coming_soon: number;
     notify_new_showtime: number;
     notify_reopened: number;
@@ -687,6 +718,8 @@ export class D1StorageAdapter implements StorageAdapter {
       preferredTimeSlot: (r.preferred_time_slot || "all") as TimeSlotFilter,
       weekendOnly: r.weekend_only === 1,
       maxPriceBdt: r.max_price_bdt ?? null,
+      alertDisabledDates: parseJsonStringArray(r.alert_disabled_dates),
+      alertAllowedDates: parseJsonStringArray(r.alert_allowed_dates),
       notifyComingSoon: r.notify_coming_soon === 1,
       notifyNewShowtime: r.notify_new_showtime === 1,
       notifyReopened: r.notify_reopened === 1,
@@ -699,7 +732,7 @@ export class D1StorageAdapter implements StorageAdapter {
   async getSubscriber(chatId: string): Promise<SubscriberRecord | null> {
     const row = await this.db
       .prepare(
-        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE chat_id = ? LIMIT 1"
+        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, alert_disabled_dates, alert_allowed_dates, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE chat_id = ? LIMIT 1"
       )
       .bind(String(chatId))
       .first<{
@@ -714,6 +747,8 @@ export class D1StorageAdapter implements StorageAdapter {
         preferred_time_slot: string;
         weekend_only: number;
         max_price_bdt: number | null;
+        alert_disabled_dates: string;
+        alert_allowed_dates: string;
         notify_coming_soon: number;
         notify_new_showtime: number;
         notify_reopened: number;
@@ -727,7 +762,7 @@ export class D1StorageAdapter implements StorageAdapter {
   async getActiveSubscribers(): Promise<SubscriberRecord[]> {
     const { results } = await this.db
       .prepare(
-        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE is_active = 1 ORDER BY created_at ASC"
+        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, alert_disabled_dates, alert_allowed_dates, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE is_active = 1 ORDER BY created_at ASC"
       )
       .all<{
         chat_id: string;
@@ -741,6 +776,8 @@ export class D1StorageAdapter implements StorageAdapter {
         preferred_time_slot: string;
         weekend_only: number;
         max_price_bdt: number | null;
+        alert_disabled_dates: string;
+        alert_allowed_dates: string;
         notify_coming_soon: number;
         notify_new_showtime: number;
         notify_reopened: number;
@@ -754,8 +791,8 @@ export class D1StorageAdapter implements StorageAdapter {
   async upsertSubscriber(sub: SubscriberRecord): Promise<SubscriberRecord> {
     await this.db
       .prepare(
-        `INSERT INTO subscribers (chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO subscribers (chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, alert_disabled_dates, alert_allowed_dates, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(chat_id) DO UPDATE SET
            chat_type = excluded.chat_type,
            title = CASE WHEN excluded.title != '' THEN excluded.title ELSE subscribers.title END,
@@ -767,6 +804,8 @@ export class D1StorageAdapter implements StorageAdapter {
            preferred_time_slot = excluded.preferred_time_slot,
            weekend_only = excluded.weekend_only,
            max_price_bdt = excluded.max_price_bdt,
+           alert_disabled_dates = excluded.alert_disabled_dates,
+           alert_allowed_dates = excluded.alert_allowed_dates,
            notify_coming_soon = excluded.notify_coming_soon,
            notify_new_showtime = excluded.notify_new_showtime,
            notify_reopened = excluded.notify_reopened,
@@ -785,6 +824,8 @@ export class D1StorageAdapter implements StorageAdapter {
         sub.preferredTimeSlot,
         sub.weekendOnly ? 1 : 0,
         sub.maxPriceBdt,
+        JSON.stringify(sub.alertDisabledDates ?? []),
+        JSON.stringify(sub.alertAllowedDates ?? []),
         sub.notifyComingSoon ? 1 : 0,
         sub.notifyNewShowtime ? 1 : 0,
         sub.notifyReopened ? 1 : 0,
@@ -812,6 +853,12 @@ export class D1StorageAdapter implements StorageAdapter {
       watchlistMovieIds: patch.watchlistMovieIds
         ? [...patch.watchlistMovieIds]
         : existing.watchlistMovieIds,
+      alertDisabledDates: patch.alertDisabledDates
+        ? [...patch.alertDisabledDates]
+        : existing.alertDisabledDates,
+      alertAllowedDates: patch.alertAllowedDates
+        ? [...patch.alertAllowedDates]
+        : existing.alertAllowedDates,
       preferredSeatCount:
         patch.preferredSeatCount !== undefined
           ? Math.min(6, Math.max(1, Math.trunc(patch.preferredSeatCount)))
@@ -901,142 +948,5 @@ export class D1StorageAdapter implements StorageAdapter {
     for (const batch of chunkArray(stmts, 20)) {
       await this.db.batch(batch);
     }
-  }
-
-  private mapDateAlertRow(r: {
-    id: number;
-    chat_id: string;
-    movie_id: string;
-    movie_title: string;
-    target_date: string;
-    last_alerted_show_ids: string;
-    is_active: number;
-    created_at: string;
-  }): DateAlertRecord {
-    return {
-      id: r.id,
-      chatId: r.chat_id,
-      movieId: r.movie_id,
-      movieTitle: r.movie_title,
-      targetDate: r.target_date,
-      lastAlertedShowIds: parseJsonStringArray(r.last_alerted_show_ids),
-      isActive: r.is_active === 1,
-      createdAt: r.created_at
-    };
-  }
-
-  async getActiveDateAlerts(): Promise<DateAlertRecord[]> {
-    const { results } = await this.db
-      .prepare(
-        "SELECT id, chat_id, movie_id, movie_title, target_date, last_alerted_show_ids, is_active, created_at FROM date_alerts WHERE is_active = 1 ORDER BY target_date ASC, id ASC"
-      )
-      .all<{
-        id: number;
-        chat_id: string;
-        movie_id: string;
-        movie_title: string;
-        target_date: string;
-        last_alerted_show_ids: string;
-        is_active: number;
-        created_at: string;
-      }>();
-    return results.map((r) => this.mapDateAlertRow(r));
-  }
-
-  async getDateAlertsByChat(chatId: string): Promise<DateAlertRecord[]> {
-    const { results } = await this.db
-      .prepare(
-        "SELECT id, chat_id, movie_id, movie_title, target_date, last_alerted_show_ids, is_active, created_at FROM date_alerts WHERE chat_id = ? AND is_active = 1 ORDER BY target_date ASC, id ASC"
-      )
-      .bind(String(chatId))
-      .all<{
-        id: number;
-        chat_id: string;
-        movie_id: string;
-        movie_title: string;
-        target_date: string;
-        last_alerted_show_ids: string;
-        is_active: number;
-        created_at: string;
-      }>();
-    return results.map((r) => this.mapDateAlertRow(r));
-  }
-
-  async upsertDateAlert(
-    alert: Omit<DateAlertRecord, "id">
-  ): Promise<DateAlertRecord> {
-    await this.db
-      .prepare(
-        `INSERT INTO date_alerts (chat_id, movie_id, movie_title, target_date, last_alerted_show_ids, is_active, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(chat_id, movie_id, target_date) DO UPDATE SET
-           movie_title = excluded.movie_title,
-           is_active = 1`
-      )
-      .bind(
-        String(alert.chatId),
-        alert.movieId,
-        alert.movieTitle,
-        alert.targetDate,
-        JSON.stringify(alert.lastAlertedShowIds),
-        alert.isActive ? 1 : 0,
-        alert.createdAt
-      )
-      .run();
-
-    const row = await this.db
-      .prepare(
-        "SELECT id, chat_id, movie_id, movie_title, target_date, last_alerted_show_ids, is_active, created_at FROM date_alerts WHERE chat_id = ? AND movie_id = ? AND target_date = ? LIMIT 1"
-      )
-      .bind(String(alert.chatId), alert.movieId, alert.targetDate)
-      .first<{
-        id: number;
-        chat_id: string;
-        movie_id: string;
-        movie_title: string;
-        target_date: string;
-        last_alerted_show_ids: string;
-        is_active: number;
-        created_at: string;
-      }>();
-
-    if (row) {
-      return this.mapDateAlertRow(row);
-    }
-    return { ...alert, id: 0 };
-  }
-
-  async updateDateAlertShowIds(id: number, showIds: string[]): Promise<void> {
-    await this.db
-      .prepare("UPDATE date_alerts SET last_alerted_show_ids = ? WHERE id = ?")
-      .bind(JSON.stringify(showIds), id)
-      .run();
-  }
-
-  async deleteDateAlert(chatId: string, id: number): Promise<void> {
-    await this.db
-      .prepare("DELETE FROM date_alerts WHERE chat_id = ? AND id = ?")
-      .bind(String(chatId), id)
-      .run();
-  }
-
-  async deleteDateAlertByMovieDate(
-    chatId: string,
-    movieId: string,
-    targetDate: string
-  ): Promise<void> {
-    await this.db
-      .prepare(
-        "DELETE FROM date_alerts WHERE chat_id = ? AND movie_id = ? AND target_date = ?"
-      )
-      .bind(String(chatId), movieId, targetDate)
-      .run();
-  }
-
-  async pruneExpiredDateAlerts(beforeDate: string): Promise<void> {
-    await this.db
-      .prepare("DELETE FROM date_alerts WHERE target_date < ?")
-      .bind(beforeDate)
-      .run();
   }
 }

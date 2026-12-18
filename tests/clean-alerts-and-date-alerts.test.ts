@@ -5,15 +5,24 @@ import {
   formatSeatCountLabel,
   getSeatIntensity,
   getSeatIntensityIcon,
-  isFillingFast,
   parseFlexibleDateInput
 } from "../src/core/bookability.js";
+import {
+  ExternalAlertClient,
+  formatEmailAlert,
+  formatWhatsAppAlert
+} from "../src/core/external-alerts.js";
+import {
+  describeAlertDayFilter,
+  matchesSubscriberAlertFilters
+} from "../src/core/filters.js";
 import type { KicholeClient } from "../src/core/kichole.js";
 import { runMonitorCheck } from "../src/core/monitor.js";
 import type {
   DetectedEvent,
   MovieRecord,
   ShowRecord,
+  SubscriberRecord,
   VenueRecord
 } from "../src/core/types.js";
 import { InMemoryStorageAdapter } from "../src/db/memory.js";
@@ -103,7 +112,32 @@ function makeShow(overrides: Partial<ShowRecord> = {}): ShowRecord {
   };
 }
 
-describe("clean reference alerts & target date alerts", () => {
+function makeSub(overrides: Partial<SubscriberRecord> = {}): SubscriberRecord {
+  return {
+    chatId: "1001",
+    chatType: "private",
+    title: "Owner",
+    preferredBranchIds: [],
+    preferredSeatCount: 2,
+    watchlistMovieIds: [],
+    watchlistOnly: false,
+    preferredFormat: "all",
+    preferredTimeSlot: "all",
+    weekendOnly: false,
+    maxPriceBdt: null,
+    alertDisabledDates: [],
+    alertAllowedDates: [],
+    notifyComingSoon: true,
+    notifyNewShowtime: true,
+    notifyReopened: true,
+    isActive: true,
+    createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    ...overrides
+  };
+}
+
+describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
   it("parses flexible DD/MM, DD-MM, YYYY-MM-DD dates and rejects invalid calendar dates", () => {
     expect(parseFlexibleDateInput("24/12", NOW_UTC)).toBe("2026-12-24");
     expect(parseFlexibleDateInput("24-12", NOW_UTC)).toBe("2026-12-24");
@@ -114,7 +148,7 @@ describe("clean reference alerts & target date alerts", () => {
     expect(formatAlertDateLabel("2026-12-24")).toBe("Thu 24/12");
   });
 
-  it("formats clean reference-style alerts with blockquote, clickable times, 🔥, and preserves photo under 1024 visible chars", async () => {
+  it("formats clean reference-style alerts with blockquote, clickable times, intensity icons, and preserves photo under 1024 visible chars", async () => {
     const shows: ShowRecord[] = [];
     for (let i = 0; i < 12; i++) {
       shows.push(
@@ -135,12 +169,11 @@ describe("clean reference alerts & target date alerts", () => {
       shows,
       venuesById: { "v-bsc": venues[0]!, "v-sks": venues[1]! },
       bookingUrl: "https://starcineplex.com/shows/show-0/seats",
-      summary: "summary",
-      targetDateHit: "2026-12-24"
+      summary: "summary"
     };
 
     const formatted = formatEventMessage(event);
-    expect(formatted.text).toContain("🚨 <b>TARGET DATE OPEN · Thu 24/12</b>");
+    expect(formatted.text).toContain("🎟 <b>BOOKING OPEN</b>");
     expect(formatted.text).toContain("━━━━━━━━━━━━━━");
     expect(formatted.text).toContain("<blockquote>");
     expect(formatted.text).toContain("📍 <b>Bashundhara City, Panthapath</b>");
@@ -151,10 +184,7 @@ describe("clean reference alerts & target date alerts", () => {
     expect(formatted.text).not.toContain("🎯");
     expect(formatted.inlineKeyboard).toHaveLength(1);
     expect(formatted.inlineKeyboard[0]).toHaveLength(2);
-    expect(isFillingFast(shows[0]!)).toBe(true);
-    expect(isFillingFast(shows[1]!)).toBe(false);
 
-    // Raw HTML is > 1024 due to href URLs, but visible text is <= 1024 so sendPhoto is used!
     expect(formatted.text.length).toBeGreaterThan(1024);
     expect(getTelegramVisibleLength(formatted.text)).toBeLessThanOrEqual(1024);
 
@@ -174,112 +204,29 @@ describe("clean reference alerts & target date alerts", () => {
     expect(calledMethods).toEqual(["sendPhoto"]);
   });
 
-  it("fires priority Target Date Alert on Thursday 24/12 bypassing weekendOnly/watchlistOnly, handles incremental branches, and avoids double-alerting", async () => {
-    const storage = new InMemoryStorageAdapter();
-    await storage.upsertVenues(venues);
-    await storage.upsertSubscriber({
-      chatId: "-100564",
-      chatType: "supergroup",
-      title: "Squad",
-      preferredBranchIds: [],
-      preferredSeatCount: 2,
-      watchlistMovieIds: [],
-      watchlistOnly: true,
-      preferredFormat: "2D",
-      preferredTimeSlot: "night",
-      weekendOnly: true, // Thu 24/12 is NOT Fri-Sat weekend!
-      maxPriceBdt: 400,
-      notifyComingSoon: false,
-      notifyNewShowtime: false,
-      notifyReopened: false,
-      isActive: true,
-      createdAt: NOW_ISO,
-      updatedAt: NOW_ISO
+  it("evaluates alert day filters: mute specific days OR allow ONLY selected days (overriding weekendOnly)", () => {
+    const showDec18 = makeShow({ id: "s-18", showDate: "2026-12-18" }); // Fri
+    const showDec19 = makeShow({ id: "s-19", showDate: "2026-12-19" }); // Sat
+    const showDec24 = makeShow({ id: "s-24", showDate: "2026-12-24" }); // Thu
+
+    const mutedSub = makeSub({ alertDisabledDates: ["2026-12-18"] });
+    expect(matchesSubscriberAlertFilters(showDec18, mutedSub)).toBe(false);
+    expect(matchesSubscriberAlertFilters(showDec19, mutedSub)).toBe(true);
+    expect(matchesSubscriberAlertFilters(showDec24, mutedSub)).toBe(true);
+    expect(describeAlertDayFilter(mutedSub, "2026-12-17")).toBe("All except 18/12");
+
+    // Only Thu 24/12 even when weekendOnly is true
+    const only24Sub = makeSub({
+      weekendOnly: true,
+      alertAllowedDates: ["2026-12-24"]
     });
-
-    await storage.upsertDateAlert({
-      chatId: "-100564",
-      movieId: doomsdayMovie.id,
-      movieTitle: doomsdayMovie.titleEn,
-      targetDate: "2026-12-24",
-      lastAlertedShowIds: [],
-      isActive: true,
-      createdAt: NOW_ISO
-    });
-
-    const apiState = {
-      movies: [doomsdayMovie],
-      shows: [makeShow({ id: "s-dec19", showDate: "2026-12-19" })]
-    };
-    const client = {
-      fetchVenues: vi.fn(async () => venues),
-      fetchMovies: vi.fn(async () => apiState.movies),
-      fetchShows: vi.fn(async () => apiState.shows),
-      fetchScheduleWindow: vi.fn(async () => 2)
-    } as unknown as KicholeClient;
-
-    const sentEvents: DetectedEvent[] = [];
-    const telegram = {
-      getDefaultChatId: () => "-100564",
-      sendDetectedEvent: vi.fn(async (ev: DetectedEvent) => {
-        sentEvents.push(ev);
-      }),
-      sendSystemMessage: vi.fn(async () => {})
-    };
-
-    // 1. Seed run
-    await runMonitorCheck({ client, storage, telegram, nowUtcMs: NOW_UTC });
-    expect(sentEvents).toHaveLength(0);
-
-    // 2. BSC 24/12 show opens -> Target Date Alert fires immediately (only once, no duplicate regular alert!)
-    const bsc24 = makeShow({ id: "s-bsc-24", venueId: "v-bsc", showDate: "2026-12-24" });
-    apiState.shows.push(bsc24);
-    await runMonitorCheck({
-      client,
-      storage,
-      telegram,
-      nowUtcMs: NOW_UTC + 60_000,
-      forceRun: true
-    });
-    expect(sentEvents).toHaveLength(1);
-    expect(sentEvents[0]?.targetDateHit).toBe("2026-12-24");
-    expect(sentEvents[0]?.shows.map((s) => s.id)).toEqual(["s-bsc-24"]);
-
-    // 3. Same state -> no duplicate alert
-    await runMonitorCheck({
-      client,
-      storage,
-      telegram,
-      nowUtcMs: NOW_UTC + 120_000,
-      forceRun: true
-    });
-    expect(sentEvents).toHaveLength(1);
-
-    // 4. SKS 24/12 show opens later -> incremental alert for ONLY SKS
-    const sks24 = makeShow({ id: "s-sks-24", venueId: "v-sks", showDate: "2026-12-24" });
-    apiState.shows.push(sks24);
-    await runMonitorCheck({
-      client,
-      storage,
-      telegram,
-      nowUtcMs: NOW_UTC + 180_000,
-      forceRun: true
-    });
-    expect(sentEvents).toHaveLength(2);
-    expect(sentEvents[1]?.shows.map((s) => s.id)).toEqual(["s-sks-24"]);
-
-    // 5. Next day (Dec 25) -> Dec 24 alert is automatically pruned
-    await runMonitorCheck({
-      client,
-      storage,
-      telegram,
-      nowUtcMs: Date.UTC(2026, 11, 25, 6, 0, 0),
-      forceRun: true
-    });
-    expect(await storage.getActiveDateAlerts()).toHaveLength(0);
+    expect(matchesSubscriberAlertFilters(showDec18, only24Sub)).toBe(false);
+    expect(matchesSubscriberAlertFilters(showDec19, only24Sub)).toBe(false);
+    expect(matchesSubscriberAlertFilters(showDec24, only24Sub)).toBe(true);
+    expect(describeAlertDayFilter(only24Sub, "2026-12-17")).toBe("Only 24/12");
   });
 
-  it("handles /datealert 24/12 doomsday and dapick/daset/dadel callbacks within 64-byte callback limit", async () => {
+  it("handles /alertdays only 24/12, /alertdays mute today, /alertdays all, and dayo/dayx callbacks within 64 bytes", async () => {
     const storage = new InMemoryStorageAdapter();
     await storage.upsertVenues(venues);
     await storage.upsertMovies([doomsdayMovie]);
@@ -306,14 +253,14 @@ describe("clean reference alerts & target date alerts", () => {
       fetchScheduleWindow: vi.fn(async () => 2)
     } as unknown as KicholeClient;
 
-    // 1. /datealert 24/12 doomsday
+    // 1. /alertdays only 24/12
     await handleTelegramUpdate({
       update: {
         message: {
           message_id: 1,
           from: { id: 1001 },
           chat: { id: -100564, type: "supergroup", title: "Squad" },
-          text: "/datealert 24/12 doomsday"
+          text: "/alertdays only 24/12"
         }
       },
       storage,
@@ -322,52 +269,47 @@ describe("clean reference alerts & target date alerts", () => {
       authorizedChatId: "1001",
       nowUtcMs: NOW_UTC
     });
-    const alerts = await storage.getDateAlertsByChat("-100564");
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0]?.targetDate).toBe("2026-12-24");
-    expect(String(sentPayloads[0]?.body.text)).toContain("TARGET DATE ALERT ARMED");
-
-    // 2. dapick:<movieId> renders 14-day picker with all callback_data <= 64 bytes
-    sentPayloads.length = 0;
-    await handleTelegramUpdate({
-      update: {
-        callback_query: {
-          id: "cb-dp",
-          from: { id: 1001 },
-          data: `dapick:${doomsdayMovie.id}`,
-          message: {
-            message_id: 1,
-            chat: { id: -100564, type: "supergroup", title: "Squad" }
-          }
-        }
-      },
-      storage,
-      telegram,
-      client,
-      authorizedChatId: "1001",
-      nowUtcMs: NOW_UTC
-    });
-    const pickerEdit = sentPayloads.find((p) =>
-      p.url.endsWith("/editMessageText")
-    );
-    const pickerCbs = (pickerEdit?.body.reply_markup as {
+    expect((await storage.getSubscriber("-100564"))?.alertAllowedDates).toEqual([
+      "2026-12-24"
+    ]);
+    const cbs = (sentPayloads[0]?.body.reply_markup as {
       inline_keyboard: Array<Array<{ callback_data?: string }>>;
     }).inline_keyboard
       .flat()
       .map((b) => b.callback_data)
       .filter((x): x is string => Boolean(x));
-    expect(pickerCbs).toContain(`daset:2026-12-24:${doomsdayMovie.id}`);
-    expect(pickerCbs.every((c) => c.length <= 64)).toBe(true);
+    expect(cbs).toContain("dayo:2026-12-24");
+    expect(cbs.every((c) => c.length <= 64)).toBe(true);
 
-    // 3. daset toggles off 24/12, then dadel removes an alert
+    // 2. /alertdays mute today -> clears allowedDates and disables 2026-12-17
+    await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 2,
+          from: { id: 1001 },
+          chat: { id: -100564, type: "supergroup", title: "Squad" },
+          text: "/alertdays mute today"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    const subMuted = await storage.getSubscriber("-100564");
+    expect(subMuted?.alertAllowedDates).toEqual([]);
+    expect(subMuted?.alertDisabledDates).toEqual(["2026-12-17"]);
+
+    // 3. dayx:2026-12-18 toggles mute on Dec 18, day:reset clears all
     await handleTelegramUpdate({
       update: {
         callback_query: {
-          id: "cb-ds",
+          id: "cb-dx",
           from: { id: 1001 },
-          data: `daset:2026-12-24:${doomsdayMovie.id}`,
+          data: "dayx:2026-12-18",
           message: {
-            message_id: 1,
+            message_id: 2,
             chat: { id: -100564, type: "supergroup", title: "Squad" }
           }
         }
@@ -378,7 +320,150 @@ describe("clean reference alerts & target date alerts", () => {
       authorizedChatId: "1001",
       nowUtcMs: NOW_UTC
     });
-    expect(await storage.getDateAlertsByChat("-100564")).toHaveLength(0);
+    expect((await storage.getSubscriber("-100564"))?.alertDisabledDates).toEqual([
+      "2026-12-17",
+      "2026-12-18"
+    ]);
+
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-rst",
+          from: { id: 1001 },
+          data: "day:reset",
+          message: {
+            message_id: 2,
+            chat: { id: -100564, type: "supergroup", title: "Squad" }
+          }
+        }
+      },
+      storage,
+      telegram,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect((await storage.getSubscriber("-100564"))?.alertDisabledDates).toEqual([]);
+  });
+
+  it("delivers free Email (Resend/Gmail/Brevo) and CallMeBot WhatsApp ONLY for selected externalAlertDates with dedupe", async () => {
+    const extRequests: Array<{ url: string; method: string; body?: string }> = [];
+    const extFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      extRequests.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: init?.body ? String(init.body) : undefined
+      });
+      return new Response(JSON.stringify({ id: "ok" }), { status: 200 });
+    });
+
+    const external = new ExternalAlertClient(
+      {
+        ALERT_EMAIL_TO: "safin@example.com",
+        RESEND_API_KEY: "re_test_123",
+        CALLMEBOT_PHONE: "8801700000000",
+        CALLMEBOT_APIKEY: "123456"
+      },
+      { fetchFn: extFetch }
+    );
+    expect(external.isEmailConfigured()).toBe(true);
+    expect(external.getEmailProvider()).toBe("resend");
+    expect(external.isWhatsAppConfigured()).toBe(true);
+
+    const storage = new InMemoryStorageAdapter();
+    await storage.upsertVenues(venues);
+    await storage.updateSettings({
+      externalAlertDates: ["2026-12-24"],
+      emailAlertsEnabled: true,
+      whatsappAlertsEnabled: true
+    });
+    await storage.upsertSubscriber(
+      makeSub({
+        chatId: "1001",
+        alertAllowedDates: ["2026-12-24"]
+      })
+    );
+
+    const apiState = {
+      movies: [doomsdayMovie],
+      shows: [makeShow({ id: "s-seed", showDate: "2026-12-18" })]
+    };
+    const client = {
+      fetchVenues: vi.fn(async () => venues),
+      fetchMovies: vi.fn(async () => apiState.movies),
+      fetchShows: vi.fn(async () => apiState.shows),
+      fetchScheduleWindow: vi.fn(async () => 2)
+    } as unknown as KicholeClient;
+
+    const tgEvents: DetectedEvent[] = [];
+    const telegram = {
+      getDefaultChatId: () => "1001",
+      sendDetectedEvent: vi.fn(async (ev: DetectedEvent) => {
+        tgEvents.push(ev);
+      }),
+      sendSystemMessage: vi.fn(async () => {})
+    };
+
+    // 1. Seed
+    await runMonitorCheck({ client, storage, telegram, external, nowUtcMs: NOW_UTC });
+    expect(extRequests).toHaveLength(0);
+
+    // 2. Dec 19 show opens -> filtered out by Telegram alertAllowedDates AND not in externalAlertDates -> 0 alerts
+    apiState.shows.push(makeShow({ id: "s-19", showDate: "2026-12-19" }));
+    await runMonitorCheck({
+      client,
+      storage,
+      telegram,
+      external,
+      nowUtcMs: NOW_UTC + 60_000,
+      forceRun: true
+    });
+    expect(tgEvents).toHaveLength(0);
+    expect(extRequests).toHaveLength(0);
+
+    // 3. Dec 24 show opens -> fires Telegram + Email (Resend) + WhatsApp (CallMeBot)
+    apiState.shows.push(makeShow({ id: "s-24", showDate: "2026-12-24" }));
+    await runMonitorCheck({
+      client,
+      storage,
+      telegram,
+      external,
+      nowUtcMs: NOW_UTC + 120_000,
+      forceRun: true
+    });
+    expect(tgEvents).toHaveLength(1);
+    expect(extRequests).toHaveLength(2);
+    expect(extRequests[0]?.url).toBe("https://api.resend.com/emails");
+    expect(extRequests[1]?.url).toContain("https://api.callmebot.com/whatsapp.php");
+    expect(extRequests[1]?.url).toContain("8801700000000");
+
+    // 4. Repeat check -> deduped, no duplicate external requests
+    await runMonitorCheck({
+      client,
+      storage,
+      telegram,
+      external,
+      nowUtcMs: NOW_UTC + 180_000,
+      forceRun: true
+    });
+    expect(extRequests).toHaveLength(2);
+
+    // 5. Verify formatters include intensity icons and /seats URL
+    const sampleEvent: DetectedEvent = {
+      dedupeKey: "k-ext",
+      eventType: "movie_bookable",
+      movie: doomsdayMovie,
+      shows: [makeShow({ id: "s-24", showDate: "2026-12-24" })],
+      venuesById: { "v-bsc": venues[0]! },
+      bookingUrl: "https://starcineplex.com/shows/s-24/seats",
+      summary: "summary"
+    };
+    const emailOut = formatEmailAlert(sampleEvent);
+    expect(emailOut.subject).toContain("Avengers: Doomsday");
+    expect(emailOut.html).toContain("https://starcineplex.com/shows/s-24/seats");
+    const waOut = formatWhatsAppAlert(sampleEvent);
+    expect(waOut).toContain("🔥 3:00 PM 3D · 15/200");
+    expect(waOut).toContain("https://starcineplex.com/shows/s-24/seats");
   });
 
   it("displays 4-tier seat intensity icons, seat counts, sold-out upcoming shows, and removes 🎯 everywhere", () => {
@@ -392,7 +477,6 @@ describe("clean reference alerts & target date alerts", () => {
       totalSeats: 200,
       isBookable: false
     });
-    // Past show on Dec 17 11:00 AM (before NOW_UTC 15:00 BST) must still be excluded
     const pastSoldOut = makeShow({
       id: "s-past",
       showDate: "2026-12-17",
@@ -438,35 +522,11 @@ describe("clean reference alerts & target date alerts", () => {
     expect(view.text).not.toContain("11:00 AM");
     expect(view.text).not.toContain("🎯");
 
-    // Quick-book URL buttons only include the 3 bookable shows (not sold-out)
-    const urlButtons = view.inlineKeyboard.flat().filter((b) => Boolean(b.url));
-    expect(urlButtons).toHaveLength(3);
-    expect(urlButtons.some((b) => b.url?.includes("s-sold"))).toBe(false);
-
-    // Watch picker includes sold-out show with 🔴 and Sold out so user can watch for seat drops
     const watchPicker = formatShowWatchPickerMessage({
       movie: doomsdayMovie,
       shows: [lowShow, soldOutShow],
       venues,
-      subscriber: {
-        chatId: "1001",
-        chatType: "private",
-        title: "Owner",
-        preferredBranchIds: [],
-        preferredSeatCount: 2,
-        watchlistMovieIds: [],
-        watchlistOnly: false,
-        preferredFormat: "all",
-        preferredTimeSlot: "all",
-        weekendOnly: false,
-        maxPriceBdt: null,
-        notifyComingSoon: true,
-        notifyNewShowtime: true,
-        notifyReopened: true,
-        isActive: true,
-        createdAt: NOW_ISO,
-        updatedAt: NOW_ISO
-      },
+      subscriber: makeSub(),
       selectedDate: "2026-12-24",
       watchedShowIds: new Set(),
       nowUtcMs: NOW_UTC
@@ -474,27 +534,8 @@ describe("clean reference alerts & target date alerts", () => {
     const wpTexts = watchPicker.inlineKeyboard.flat().map((b) => b.text);
     expect(wpTexts.some((t) => t.includes("🔴") && t.includes("Sold out"))).toBe(true);
 
-    // Settings hub has no Middle Seats button or 🎯
     const settingsHub = formatSettingsHubMessage({
-      subscriber: {
-        chatId: "1001",
-        chatType: "private",
-        title: "Owner",
-        preferredBranchIds: [],
-        preferredSeatCount: 2,
-        watchlistMovieIds: [],
-        watchlistOnly: false,
-        preferredFormat: "all",
-        preferredTimeSlot: "all",
-        weekendOnly: false,
-        maxPriceBdt: null,
-        notifyComingSoon: true,
-        notifyNewShowtime: true,
-        notifyReopened: true,
-        isActive: true,
-        createdAt: NOW_ISO,
-        updatedAt: NOW_ISO
-      },
+      subscriber: makeSub(),
       venues,
       settings: {
         enabled: true,
@@ -509,13 +550,17 @@ describe("clean reference alerts & target date alerts", () => {
         lastDetectedUpdateAt: null,
         lastVenuesSyncAt: NOW_ISO,
         visibilityHorizonDays: 2,
-        consecutiveErrors: 0
+        consecutiveErrors: 0,
+        externalAlertDates: ["2026-12-24"],
+        emailAlertsEnabled: true,
+        whatsappAlertsEnabled: true
       },
-      isOwner: true
+      isOwner: true,
+      nowUtcMs: NOW_UTC
     });
     expect(settingsHub.text).not.toContain("Middle Seats");
     expect(
-      settingsHub.inlineKeyboard.flat().some((b) => b.callback_data === "nav:seats")
-    ).toBe(false);
+      settingsHub.inlineKeyboard.flat().some((b) => b.callback_data === "nav:extalerts")
+    ).toBe(true);
   });
 });

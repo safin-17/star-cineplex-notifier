@@ -824,6 +824,25 @@ export function renderDashboardHtml(): string {
             '<div class="switch-row"><div><strong>Re-opened Sold-Out Shows</strong><div style="font-size:12px;color:var(--dim);">Alert when previously full shows regain seats</div></div><button class="btn btn-sm ' + (draft.notifyReopened ? "btn-primary" : "") + '" data-pref="notifyReopened">' + (draft.notifyReopened ? "On" : "Off") + '</button></div>' +
             '<div class="switch-row"><div><strong>Coming Soon Announcements</strong><div style="font-size:12px;color:var(--dim);">Alert when new upcoming titles are added</div></div><button class="btn btn-sm ' + (draft.notifyComingSoon ? "btn-primary" : "") + '" data-pref="notifyComingSoon">' + (draft.notifyComingSoon ? "On" : "Off") + '</button></div>' +
           '</div>' +
+          (() => {
+            const ext = state.settingsData.external || {};
+            const extDates = draft.externalAlertDates || [];
+            const extSet = new Set(extDates);
+            const week14 = getDhakaWeek(14);
+            return '<div class="card">' +
+              '<div class="section-title"><span>Specific-Day Email &amp; WhatsApp Alerts ($0/mo)</span><span style="font-size:12px;color:var(--dim);">Email: ' + (ext.emailConfigured ? ('Connected (' + esc(ext.emailProvider || 'ready') + ')') : 'Not configured') + ' · WhatsApp: ' + (ext.whatsappConfigured ? 'Connected' : 'Not configured') + '</span></div>' +
+              '<div class="switch-row"><div><strong>Email Alerts</strong><div style="font-size:12px;color:var(--dim);">Free Gmail Apps Script, Resend, or Brevo</div></div><button class="btn btn-sm ' + (draft.emailAlertsEnabled !== false ? "btn-primary" : "") + '" data-pref="emailAlertsEnabled">' + (draft.emailAlertsEnabled !== false ? "On" : "Off") + '</button></div>' +
+              '<div class="switch-row"><div><strong>WhatsApp Alerts</strong><div style="font-size:12px;color:var(--dim);">Free CallMeBot personal WhatsApp API</div></div><button class="btn btn-sm ' + (draft.whatsappAlertsEnabled !== false ? "btn-primary" : "") + '" data-pref="whatsappAlertsEnabled">' + (draft.whatsappAlertsEnabled !== false ? "On" : "Off") + '</button></div>' +
+              '<div style="margin-top:10px;font-size:12px;color:var(--dim);">Select specific days to also send Email &amp; WhatsApp alerts:</div>' +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">' +
+                week14.map((w) => '<button class="btn btn-sm ' + (extSet.has(w.date) ? "btn-primary" : "") + '" data-ext-date="' + esc(w.date) + '">' + esc(w.label) + '</button>').join("") +
+              '</div>' +
+              '<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">' +
+                '<button class="btn btn-sm" id="btn-test-email">Test Email</button>' +
+                '<button class="btn btn-sm" id="btn-test-wa">Test WhatsApp</button>' +
+              '</div>' +
+            '</div>';
+          })() +
           '<div style="display:flex;gap:10px;"><button class="btn btn-primary" id="btn-save-settings">Save Changes</button></div>' +
         '</div>';
     }
@@ -942,6 +961,16 @@ export function renderDashboardHtml(): string {
         };
       });
 
+      document.querySelectorAll("[data-ext-date]").forEach((btn) => {
+        btn.onclick = () => {
+          const d = btn.dataset.extDate;
+          const set = new Set(state.draftSettings.externalAlertDates || []);
+          if (set.has(d)) set.delete(d); else set.add(d);
+          state.draftSettings.externalAlertDates = Array.from(set).sort();
+          render();
+        };
+      });
+
       const saveBtn = document.getElementById("btn-save-settings");
       if (saveBtn) saveBtn.onclick = async () => {
         try {
@@ -954,7 +983,10 @@ export function renderDashboardHtml(): string {
               preferredBranchIds: state.draftSettings.preferredBranchIds,
               notifyComingSoon: state.draftSettings.notifyComingSoon,
               notifyNewShowtime: state.draftSettings.notifyNewShowtime,
-              notifyReopened: state.draftSettings.notifyReopened
+              notifyReopened: state.draftSettings.notifyReopened,
+              externalAlertDates: state.draftSettings.externalAlertDates || [],
+              emailAlertsEnabled: state.draftSettings.emailAlertsEnabled !== false,
+              whatsappAlertsEnabled: state.draftSettings.whatsappAlertsEnabled !== false
             })
           });
           state.draftSettings = null;
@@ -969,6 +1001,22 @@ export function renderDashboardHtml(): string {
           await apiFetch("/api/telegram/test", { method: "POST" });
           showToast("Test Telegram message sent!");
         } catch (e) { showToast("Error: " + e.message); }
+      };
+
+      const testEmailBtn = document.getElementById("btn-test-email");
+      if (testEmailBtn) testEmailBtn.onclick = async () => {
+        try {
+          await apiFetch("/api/external/test", { method: "POST", body: JSON.stringify({ channel: "email" }) });
+          showToast("Test email sent!");
+        } catch (e) { showToast("Email error: " + e.message); }
+      };
+
+      const testWaBtn = document.getElementById("btn-test-wa");
+      if (testWaBtn) testWaBtn.onclick = async () => {
+        try {
+          await apiFetch("/api/external/test", { method: "POST", body: JSON.stringify({ channel: "whatsapp" }) });
+          showToast("Test WhatsApp sent!");
+        } catch (e) { showToast("WhatsApp error: " + e.message); }
       };
     }
 
