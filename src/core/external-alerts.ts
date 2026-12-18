@@ -18,6 +18,8 @@ export interface ExternalAlertEnv {
   BREVO_API_KEY?: string;
   CALLMEBOT_PHONE?: string;
   CALLMEBOT_APIKEY?: string;
+  NTFY_TOPIC?: string;
+  NTFY_BASE_URL?: string;
 }
 
 export type EmailProviderType = "gmail_webhook" | "resend" | "brevo";
@@ -34,13 +36,33 @@ export interface ExternalNotifier {
   isWhatsAppConfigured(): boolean;
   getDefaultEmailTo(): string | null;
   getDefaultWhatsApp(): WhatsAppCredentials | null;
+  getDefaultNtfyTopic(): string | null;
   sendEmailEvent(event: DetectedEvent, toEmail?: string): Promise<void>;
   sendWhatsAppEvent(
     event: DetectedEvent,
     creds?: WhatsAppCredentials
   ): Promise<void>;
+  sendNtfyEvent(event: DetectedEvent, topic?: string): Promise<void>;
   sendTestEmail(toEmail?: string): Promise<void>;
   sendTestWhatsApp(creds?: WhatsAppCredentials): Promise<void>;
+  sendTestNtfy(topic?: string): Promise<void>;
+}
+
+export function isValidNtfyTopic(raw: string): string | null {
+  let cleaned = raw.trim();
+  cleaned = cleaned.replace(/^https?:\/\/ntfy\.sh\//i, "");
+  cleaned = cleaned.replace(/^\/+|\/+$/g, "");
+  if (!/^[A-Za-z0-9_-]{4,64}$/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+function toAsciiHeader(input: string): string {
+  return input
+    .replace(/[^\x20-\x7E]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function escapeHtmlBasic(input: string): string {
@@ -186,6 +208,63 @@ export function formatWhatsAppAlert(event: DetectedEvent): string {
   return msg.length <= 1800 ? msg : `${msg.slice(0, 1790)}…`;
 }
 
+export function formatNtfyAlert(event: DetectedEvent): {
+  title: string;
+  body: string;
+  clickUrl: string;
+  actions: string;
+  tags: string;
+  priority: "urgent" | "high";
+} {
+  const sorted = sortShows(event.shows, event.venuesById);
+  const asciiTitle = toAsciiHeader(event.movie.titleEn) || "Star Cineplex";
+  const title = `HIGH ALERT: ${asciiTitle} (${sorted.length} show${sorted.length === 1 ? "" : "s"})`;
+  const clickUrl = buildShowBookingUrl(sorted[0]!.id);
+  const movieUrl = buildMovieUrl(event.movie.slug);
+  const actions = `view, Open Seat Map, ${clickUrl}; view, All Showtimes, ${movieUrl}`;
+
+  const byDate = new Map<string, Map<string, ShowRecord[]>>();
+  for (const s of sorted.slice(0, 12)) {
+    let byVenue = byDate.get(s.showDate);
+    if (!byVenue) {
+      byVenue = new Map<string, ShowRecord[]>();
+      byDate.set(s.showDate, byVenue);
+    }
+    const list = byVenue.get(s.venueId) ?? [];
+    list.push(s);
+    byVenue.set(s.venueId, list);
+  }
+
+  const bodyLines: string[] = [];
+  for (const [date, byVenue] of byDate.entries()) {
+    bodyLines.push(`📅 ${formatAlertDateLabel(date)}`);
+    for (const [venueId, vShows] of byVenue.entries()) {
+      const code = event.venuesById[venueId]?.shortCode ?? venueId;
+      const slots = vShows
+        .map((s) => {
+          const icon = getSeatIntensityIcon(getSeatIntensity(s));
+          const seatLabel = formatSeatCountLabel(s);
+          const fmt = s.format && s.format !== "2D" ? ` ${s.format}` : "";
+          return `${icon} ${formatTime12h(s.showTime)}${fmt} (${seatLabel})`;
+        })
+        .join(" · ");
+      bodyLines.push(`📍 ${code}: ${slots}`);
+    }
+  }
+  if (sorted.length > 12) {
+    bodyLines.push(`+ ${sorted.length - 12} more show(s)`);
+  }
+
+  return {
+    title,
+    body: bodyLines.join("\n"),
+    clickUrl,
+    actions,
+    tags: "rotating_light,ticket",
+    priority: "urgent"
+  };
+}
+
 export class ExternalAlertClient implements ExternalNotifier {
   private readonly env: ExternalAlertEnv;
   private readonly fetchFn: typeof fetch;
@@ -239,6 +318,11 @@ export class ExternalAlertClient implements ExternalNotifier {
       phone: this.env.CALLMEBOT_PHONE,
       apikey: this.env.CALLMEBOT_APIKEY
     };
+  }
+
+  getDefaultNtfyTopic(): string | null {
+    if (!this.env.NTFY_TOPIC) return null;
+    return isValidNtfyTopic(this.env.NTFY_TOPIC);
   }
 
   private async sendEmailPayload(
@@ -387,6 +471,62 @@ export class ExternalAlertClient implements ExternalNotifier {
     await this.sendWhatsAppText(
       "✅ *Star Cineplex Notifier*\nWhatsApp alerts are connected and ready for your chosen High Alerts!",
       creds
+    );
+  }
+
+  private async postNtfy(
+    payload: {
+      title: string;
+      body: string;
+      clickUrl?: string;
+      actions?: string;
+      tags?: string;
+      priority?: "urgent" | "high";
+    },
+    topicOverride?: string
+  ): Promise<void> {
+    const topic = topicOverride
+      ? isValidNtfyTopic(topicOverride)
+      : this.getDefaultNtfyTopic();
+    if (!topic) {
+      throw new Error("ntfy topic is not configured or invalid");
+    }
+    const baseUrl = (this.env.NTFY_BASE_URL || "https://ntfy.sh").replace(/\/+$/, "");
+    const headers: Record<string, string> = {
+      "Content-Type": "text/plain; charset=utf-8",
+      Title: toAsciiHeader(payload.title) || "Star Cineplex Alert",
+      Priority: payload.priority ?? "urgent",
+      Tags: payload.tags ?? "rotating_light,ticket"
+    };
+    if (payload.clickUrl) headers.Click = payload.clickUrl;
+    if (payload.actions) headers.Actions = payload.actions;
+
+    const res = await this.fetchFn(`${baseUrl}/${encodeURIComponent(topic)}`, {
+      method: "POST",
+      headers,
+      body: payload.body,
+      signal: AbortSignal.timeout(this.timeoutMs)
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`ntfy failed (${res.status}): ${errText.slice(0, 160)}`);
+    }
+  }
+
+  async sendNtfyEvent(event: DetectedEvent, topic?: string): Promise<void> {
+    await this.postNtfy(formatNtfyAlert(event), topic);
+  }
+
+  async sendTestNtfy(topic?: string): Promise<void> {
+    await this.postNtfy(
+      {
+        title: "Star Cineplex High Alert Alarm Connected",
+        body: "Urgent ntfy alarm is working! Your chosen High Alerts will ring here with a direct link to the seat map.",
+        clickUrl: "https://starcineplex.com/",
+        tags: "rotating_light,white_check_mark",
+        priority: "urgent"
+      },
+      topic
     );
   }
 }

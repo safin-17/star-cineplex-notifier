@@ -1321,6 +1321,7 @@ export function formatHighAlertsHubMessage(input: {
   emailProvider: string | null;
   defaultOwnerEmail: string | null;
   hasDefaultOwnerWa: boolean;
+  hasDefaultOwnerNtfy: boolean;
   isOwner: boolean;
   nowUtcMs: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
@@ -1331,6 +1332,7 @@ export function formatHighAlertsHubMessage(input: {
     emailProvider,
     defaultOwnerEmail,
     hasDefaultOwnerWa,
+    hasDefaultOwnerNtfy,
     isOwner,
     nowUtcMs
   } = input;
@@ -1343,12 +1345,18 @@ export function formatHighAlertsHubMessage(input: {
     ? `${effectiveEmail}${emailBackendReady ? ` (${emailProvider})` : " (email sender not configured yet)"}`
     : "Not set — send /myemail you@gmail.com";
 
+  const ntfyDisplay = subscriber.ntfyTopic
+    ? `Connected (${subscriber.ntfyTopic})`
+    : isOwner && hasDefaultOwnerNtfy
+      ? "Connected (owner default)"
+      : "Not set — DM /myntfy <topic>";
+
   const hasOwnWa = Boolean(subscriber.whatsappPhone && subscriber.whatsappApiKey);
   const waDisplay = hasOwnWa
     ? `Connected (${subscriber.whatsappPhone})`
     : isOwner && hasDefaultOwnerWa
       ? "Connected (owner default)"
-      : "Not set — DM /mywhatsapp <phone> <key>";
+      : "Optional — DM /mywhatsapp <phone> <key>";
 
   const activeDates = (subscriber.highAlertDates ?? [])
     .filter((d) => d >= todayDhaka)
@@ -1367,10 +1375,10 @@ export function formatHighAlertsHubMessage(input: {
     activeDates.length > 0 || (subscriber.highAlertMovieIds ?? []).length > 0;
 
   const lines = [
-    "🚨 <b>High Alerts (Email &amp; WhatsApp)</b>",
+    "🚨 <b>High Alerts (Email &amp; ntfy Alarm)</b>",
     ALERT_DIVIDER,
-    `<blockquote>• <b>Status:</b> ${isArmed ? "🚨 Armed" : "⚪ Off (pick movies or dates below)"}\n• <b>High-Alert Movies:</b> ${escapeHtml(movieSummary)}\n• <b>High-Alert Dates:</b> ${escapeHtml(dateSummary)}\n• <b>Your Email:</b> ${escapeHtml(emailDisplay)}\n• <b>Your WhatsApp:</b> ${escapeHtml(waDisplay)}</blockquote>`,
-    "<i>Normal daily movie alerts stay in Telegram. Only your chosen High Alerts also send to Email &amp; WhatsApp.</i>"
+    `<blockquote>• <b>Status:</b> ${isArmed ? "🚨 Armed" : "⚪ Off (pick movies or dates below)"}\n• <b>High-Alert Movies:</b> ${escapeHtml(movieSummary)}\n• <b>High-Alert Dates:</b> ${escapeHtml(dateSummary)}\n• <b>Your Email:</b> ${escapeHtml(emailDisplay)}\n• <b>ntfy Alarm:</b> ${escapeHtml(ntfyDisplay)}\n• <b>WhatsApp:</b> ${escapeHtml(waDisplay)}</blockquote>`,
+    "<i>Normal daily movie alerts stay in Telegram. Only your chosen High Alerts also send to Email &amp; ntfy alarm.</i>"
   ];
 
   const inlineKeyboard: TelegramInlineKeyboard = [
@@ -1386,7 +1394,7 @@ export function formatHighAlertsHubMessage(input: {
     ],
     [
       { text: "🧪 Test Email", callback_data: "ha:test:email" },
-      { text: "🧪 Test WhatsApp", callback_data: "ha:test:wa" }
+      { text: "🔔 Test ntfy", callback_data: "ha:test:ntfy" }
     ],
     [
       { text: "♻️ Clear High Alerts", callback_data: "ha:clear" },
@@ -1487,8 +1495,9 @@ export function formatHelpMessage(isOwner = true): string {
     "",
     "<b>Alerts &amp; Filters:</b>",
     "/alertdays — Mute any day or filter ONLY specific days (e.g. <code>/alertdays only 24/12</code>, <code>/alertdays mute today</code>)",
-    "/highalerts — Choose movies &amp; dates for Email/WhatsApp High Alerts",
+    "/highalerts — Choose movies &amp; dates for Email/ntfy High Alerts",
     "/myemail &lt;email|off&gt; — Set your email for High Alerts",
+    "/myntfy &lt;topic|off&gt; — Loud phone alarm via ntfy app (DM only)",
     "/mywhatsapp &lt;phone&gt; &lt;key|off&gt; — Set CallMeBot WhatsApp (DM only)",
     "/watch — Watchlist &amp; show alerts",
     "/filters — Format, time, weekend &amp; budget filters",

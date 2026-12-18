@@ -10,7 +10,9 @@ import {
 import {
   ExternalAlertClient,
   formatEmailAlert,
-  formatWhatsAppAlert
+  formatNtfyAlert,
+  formatWhatsAppAlert,
+  isValidNtfyTopic
 } from "../src/core/external-alerts.js";
 import {
   describeAlertDayFilter,
@@ -131,6 +133,7 @@ function makeSub(overrides: Partial<SubscriberRecord> = {}): SubscriberRecord {
     alertEmail: null,
     whatsappPhone: null,
     whatsappApiKey: null,
+    ntfyTopic: null,
     highAlertDates: [],
     highAlertMovieIds: [],
     notifyComingSoon: true,
@@ -658,6 +661,148 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
     );
   });
 
+  it("validates ntfy topics, formats ASCII-safe urgent ntfy headers, handles /myntfy DM-only, and dispatches ntfy on High Alerts", async () => {
+    expect(isValidNtfyTopic("cineplex-safin-8392")).toBe("cineplex-safin-8392");
+    expect(isValidNtfyTopic("https://ntfy.sh/cineplex_topic_99/")).toBe("cineplex_topic_99");
+    expect(isValidNtfyTopic("ab")).toBeNull();
+    expect(isValidNtfyTopic("has space")).toBeNull();
+
+    const unicodeMovie: MovieRecord = {
+      ...doomsdayMovie,
+      titleEn: "Avengers: Doomsday — ★"
+    };
+    const ntfyPayload = formatNtfyAlert({
+      dedupeKey: "k-ntfy",
+      eventType: "movie_bookable",
+      movie: unicodeMovie,
+      shows: [makeShow({ id: "s-24", showDate: "2026-12-24" })],
+      venuesById: { "v-bsc": venues[0]! },
+      bookingUrl: "https://starcineplex.com/shows/s-24/seats",
+      summary: "summary",
+      isHighAlert: true
+    });
+    expect(ntfyPayload.priority).toBe("urgent");
+    expect(/^[\x20-\x7E]+$/.test(ntfyPayload.title)).toBe(true);
+    expect(ntfyPayload.clickUrl).toBe("https://starcineplex.com/shows/s-24/seats");
+    expect(ntfyPayload.body).toContain("🔥 3:00 PM 3D (15/200)");
+
+    const ntfyRequests: Array<{ url: string; headers?: HeadersInit; body?: string }> = [];
+    const extFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      ntfyRequests.push({
+        url: String(input),
+        headers: init?.headers,
+        body: init?.body ? String(init.body) : undefined
+      });
+      return new Response("ok", { status: 200 });
+    });
+    const external = new ExternalAlertClient({}, { fetchFn: extFetch });
+
+    const storage = new InMemoryStorageAdapter();
+    await storage.upsertVenues(venues);
+    await storage.upsertMovies([doomsdayMovie]);
+
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 }));
+    const telegram = new TelegramClient({
+      botToken: "test-token",
+      chatId: "1001",
+      fetchFn: mockFetch
+    });
+    const client = {
+      fetchVenues: vi.fn(async () => venues),
+      fetchMovies: vi.fn(async () => [doomsdayMovie]),
+      fetchShows: vi.fn(async () => []),
+      fetchScheduleWindow: vi.fn(async () => 2)
+    } as unknown as KicholeClient;
+
+    await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 1,
+          from: { id: 5005 },
+          chat: { id: -100999, type: "supergroup", title: "Group" },
+          text: "/myntfy cineplex-safin-8392"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect((await storage.getSubscriber("-100999"))?.ntfyTopic).toBeNull();
+
+    await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 2,
+          from: { id: 5005 },
+          chat: { id: 5005, type: "private" },
+          text: "/myntfy https://ntfy.sh/cineplex-safin-8392"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect((await storage.getSubscriber("5005"))?.ntfyTopic).toBe("cineplex-safin-8392");
+
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-ntfy",
+          from: { id: 5005 },
+          data: "ha:test:ntfy",
+          message: { message_id: 2, chat: { id: 5005, type: "private" } }
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect(ntfyRequests).toHaveLength(1);
+    expect(ntfyRequests[0]?.url).toBe("https://ntfy.sh/cineplex-safin-8392");
+
+    ntfyRequests.length = 0;
+    await storage.updateSubscriber("5005", {
+      highAlertDates: ["2026-12-24"],
+      highAlertMovieIds: [doomsdayMovie.id]
+    });
+    const showsState = [makeShow({ id: "s-19", showDate: "2026-12-19" })];
+    const monClient = {
+      fetchVenues: vi.fn(async () => venues),
+      fetchMovies: vi.fn(async () => [doomsdayMovie]),
+      fetchShows: vi.fn(async () => showsState),
+      fetchScheduleWindow: vi.fn(async () => 2)
+    } as unknown as KicholeClient;
+    const monTg = {
+      getDefaultChatId: () => "1001",
+      sendDetectedEvent: vi.fn(async () => {}),
+      sendSystemMessage: vi.fn(async () => {})
+    };
+
+    await runMonitorCheck({ client: monClient, storage, telegram: monTg, external, nowUtcMs: NOW_UTC });
+    expect(ntfyRequests).toHaveLength(0);
+
+    showsState.push(makeShow({ id: "s-24", showDate: "2026-12-24" }));
+    await runMonitorCheck({
+      client: monClient,
+      storage,
+      telegram: monTg,
+      external,
+      nowUtcMs: NOW_UTC + 60_000,
+      forceRun: true
+    });
+    expect(ntfyRequests).toHaveLength(1);
+    expect(ntfyRequests[0]?.url).toBe("https://ntfy.sh/cineplex-safin-8392");
+  });
+
   it("displays 4-tier seat intensity icons, seat counts, sold-out upcoming shows, and removes 🎯 everywhere", () => {
     const plentyShow = makeShow({ id: "s-plenty", showTime: "10:30", availableSeats: 180, totalSeats: 200 });
     const fillingShow = makeShow({ id: "s-filling", showTime: "13:30", availableSeats: 80, totalSeats: 200 });
@@ -745,7 +890,8 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
         consecutiveErrors: 0,
         externalAlertDates: ["2026-12-24"],
         emailAlertsEnabled: true,
-        whatsappAlertsEnabled: true
+        whatsappAlertsEnabled: true,
+        ntfyAlertsEnabled: true
       },
       isOwner: true,
       nowUtcMs: NOW_UTC

@@ -178,7 +178,8 @@ export interface NotificationRecord {
     | "system_alert"
     | "system_recovery"
     | "external_email"
-    | "external_whatsapp";
+    | "external_whatsapp"
+    | "external_ntfy";
   movieId: string;
   movieTitle: string;
   venueIds: string[];
@@ -221,6 +222,7 @@ export interface MonitorSettings {
   externalAlertDates: string[];
   emailAlertsEnabled: boolean;
   whatsappAlertsEnabled: boolean;
+  ntfyAlertsEnabled: boolean;
 }
 
 export type FormatFilter = "all" | "2D" | "3D";
@@ -243,6 +245,7 @@ export interface SubscriberRecord {
   alertEmail: string | null;
   whatsappPhone: string | null;
   whatsappApiKey: string | null;
+  ntfyTopic: string | null;
   highAlertDates: string[];
   highAlertMovieIds: string[];
   notifyComingSoon: boolean;

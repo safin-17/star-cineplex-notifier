@@ -36,7 +36,8 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     consecutiveErrors: 0,
     externalAlertDates: [],
     emailAlertsEnabled: true,
-    whatsappAlertsEnabled: true
+    whatsappAlertsEnabled: true,
+    ntfyAlertsEnabled: true
   };
 
   private venues = new Map<string, VenueRecord>();
@@ -244,6 +245,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       alertEmail: sub.alertEmail ?? null,
       whatsappPhone: sub.whatsappPhone ?? null,
       whatsappApiKey: sub.whatsappApiKey ?? null,
+      ntfyTopic: sub.ntfyTopic ?? null,
       highAlertDates: [...(sub.highAlertDates ?? [])],
       highAlertMovieIds: [...(sub.highAlertMovieIds ?? [])],
       preferredSeatCount: Math.min(6, Math.max(1, Math.trunc(sub.preferredSeatCount)))

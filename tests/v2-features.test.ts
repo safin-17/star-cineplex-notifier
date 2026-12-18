@@ -412,7 +412,8 @@ describe("v2 feature pack", () => {
         consecutiveErrors: 0,
         externalAlertDates: [],
         emailAlertsEnabled: true,
-        whatsappAlertsEnabled: true
+        whatsappAlertsEnabled: true,
+        ntfyAlertsEnabled: true
       },
       isInitialSeed: false,
       nowUtcMs: afternoonUtc
@@ -440,6 +441,7 @@ describe("v2 feature pack", () => {
       alertEmail: null,
       whatsappPhone: null,
       whatsappApiKey: null,
+      ntfyTopic: null,
       highAlertDates: [],
       highAlertMovieIds: [],
       notifyComingSoon: true,

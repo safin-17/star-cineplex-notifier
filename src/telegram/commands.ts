@@ -5,7 +5,10 @@ import {
   isShowUpcomingOnline,
   parseFlexibleDateInput
 } from "../core/bookability.js";
-import type { ExternalNotifier } from "../core/external-alerts.js";
+import {
+  isValidNtfyTopic,
+  type ExternalNotifier
+} from "../core/external-alerts.js";
 import {
   describeAlertDayFilter,
   isValidEmail,
@@ -198,6 +201,7 @@ async function ensureSubscriber(
     alertEmail: null,
     whatsappPhone: null,
     whatsappApiKey: null,
+    ntfyTopic: null,
     highAlertDates: [],
     highAlertMovieIds: [],
     notifyComingSoon: true,
@@ -243,6 +247,7 @@ export async function handleTelegramUpdate(
         alertEmail: existing?.alertEmail ?? null,
         whatsappPhone: existing?.whatsappPhone ?? null,
         whatsappApiKey: existing?.whatsappApiKey ?? null,
+        ntfyTopic: existing?.ntfyTopic ?? null,
         highAlertDates: existing?.highAlertDates ?? [],
         highAlertMovieIds: existing?.highAlertMovieIds ?? [],
         notifyComingSoon: existing?.notifyComingSoon ?? true,
@@ -784,6 +789,7 @@ export async function handleTelegramUpdate(
       data === "ha:clear" ||
       data === "ha:test:email" ||
       data === "ha:test:wa" ||
+      data === "ha:test:ntfy" ||
       data.startsWith("ham:") ||
       data.startsWith("had:")
     ) {
@@ -944,6 +950,27 @@ export async function handleTelegramUpdate(
         } catch (err) {
           cbNote = `WhatsApp failed: ${err instanceof Error ? err.message.slice(0, 70) : "Error"}`;
         }
+      } else if (data === "ha:test:ntfy") {
+        const topic =
+          sub.ntfyTopic ||
+          (isOwner ? external?.getDefaultNtfyTopic() ?? null : null);
+        if (!topic) {
+          await telegram.answerCallbackQuery(
+            cb.id,
+            "DM @MoviePagluu_bot /myntfy <topic> first."
+          );
+          return { handled: true, action: data };
+        }
+        if (!external) {
+          await telegram.answerCallbackQuery(cb.id, "ntfy client unavailable.");
+          return { handled: true, action: data };
+        }
+        try {
+          await external.sendTestNtfy(topic);
+          cbNote = "🔔 Urgent ntfy alarm sent!";
+        } catch (err) {
+          cbNote = `ntfy failed: ${err instanceof Error ? err.message.slice(0, 70) : "Error"}`;
+        }
       }
 
       const view = formatHighAlertsHubMessage({
@@ -953,6 +980,7 @@ export async function handleTelegramUpdate(
         emailProvider: external?.getEmailProvider() ?? null,
         defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,
         hasDefaultOwnerWa: external?.isWhatsAppConfigured() ?? false,
+        hasDefaultOwnerNtfy: Boolean(external?.getDefaultNtfyTopic()),
         isOwner,
         nowUtcMs
       });
@@ -1277,6 +1305,7 @@ export async function handleTelegramUpdate(
         alertEmail: existing?.alertEmail ?? null,
         whatsappPhone: existing?.whatsappPhone ?? null,
         whatsappApiKey: existing?.whatsappApiKey ?? null,
+        ntfyTopic: existing?.ntfyTopic ?? null,
         highAlertDates: existing?.highAlertDates ?? [],
         highAlertMovieIds: existing?.highAlertMovieIds ?? [],
         notifyComingSoon: existing?.notifyComingSoon ?? true,
@@ -1729,6 +1758,91 @@ export async function handleTelegramUpdate(
       return { handled: true, action: "/mywhatsapp:set" };
     }
 
+    case "/myntfy":
+    case "/setntfy": {
+      const settings = await storage.getSettings();
+      let sub = await ensureSubscriber(storage, chat, settings, nowIso);
+      const chatType = (chat.type ?? "private").toLowerCase();
+      const raw = args[0]?.trim() ?? "";
+      const low = raw.toLowerCase();
+
+      if (low === "off" || low === "clear" || low === "remove" || low === "none") {
+        sub =
+          (await storage.updateSubscriber(chatId, {
+            ntfyTopic: null,
+            updatedAt: nowIso
+          })) ?? sub;
+        await telegram.sendMessage(
+          "🔕 <b>Removed your ntfy alarm topic from High Alerts.</b>",
+          {
+            chatId,
+            inlineKeyboard: [
+              [{ text: "🚨 High Alerts", callback_data: "nav:highalerts" }]
+            ]
+          }
+        );
+        return { handled: true, action: "/myntfy:off" };
+      }
+
+      if (chatType === "group" || chatType === "supergroup") {
+        await telegram.sendMessage(
+          "🔒 For privacy, please DM me directly to set your private ntfy topic:\n<code>/myntfy cineplex-yourname-8392</code>",
+          { chatId }
+        );
+        return { handled: true, action: "/myntfy:group_denied" };
+      }
+
+      if (!raw) {
+        const current = sub.ntfyTopic
+          ? `<b>${escapeHtml(sub.ntfyTopic)}</b>`
+          : "<i>Not set</i>";
+        await telegram.sendMessage(
+          `🔔 <b>Personal High-Alert Phone Alarm (ntfy.sh — Free)</b>\n━━━━━━━━━━━━━━\nCurrent Topic: ${current}\n\n<b>30-Second Setup:</b>\n1. Install the free <b>ntfy</b> app (Android / iPhone) or open <code>ntfy.sh</code> on PC\n2. Tap <b>+</b> and subscribe to a private random topic (e.g. <code>cineplex-safin-8392</code>)\n3. Send <code>/myntfy cineplex-safin-8392</code> here\n\n• Remove: <code>/myntfy off</code>`,
+          {
+            chatId,
+            inlineKeyboard: [
+              [
+                { text: "🚨 High Alerts", callback_data: "nav:highalerts" },
+                ...(sub.ntfyTopic
+                  ? [{ text: "🔔 Test ntfy", callback_data: "ha:test:ntfy" }]
+                  : [])
+              ]
+            ]
+          }
+        );
+        return { handled: true, action: "/myntfy" };
+      }
+
+      const topic = isValidNtfyTopic(raw);
+      if (!topic) {
+        await telegram.sendMessage(
+          "❌ Topic must be 4–64 characters using only letters, numbers, <code>-</code> or <code>_</code>.\nExample: <code>/myntfy cineplex-safin-8392</code>",
+          { chatId }
+        );
+        return { handled: true, action: "/myntfy:invalid" };
+      }
+
+      sub =
+        (await storage.updateSubscriber(chatId, {
+          ntfyTopic: topic,
+          isActive: true,
+          updatedAt: nowIso
+        })) ?? sub;
+      await telegram.sendMessage(
+        `✅ <b>ntfy Alarm linked:</b> <code>${escapeHtml(topic)}</code>\n\nOnly your chosen High Alerts (/highalerts) will ring your phone at urgent priority.`,
+        {
+          chatId,
+          inlineKeyboard: [
+            [
+              { text: "🔔 Test ntfy Alarm", callback_data: "ha:test:ntfy" },
+              { text: "🚨 Pick High Alerts", callback_data: "nav:highalerts" }
+            ]
+          ]
+        }
+      );
+      return { handled: true, action: "/myntfy:set" };
+    }
+
     case "/highalerts":
     case "/highalert":
     case "/extalert":
@@ -1783,6 +1897,7 @@ export async function handleTelegramUpdate(
         emailProvider: external?.getEmailProvider() ?? null,
         defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,
         hasDefaultOwnerWa: external?.isWhatsAppConfigured() ?? false,
+        hasDefaultOwnerNtfy: Boolean(external?.getDefaultNtfyTopic()),
         isOwner,
         nowUtcMs
       });

@@ -51,7 +51,8 @@ const baseSettings: MonitorSettings = {
   consecutiveErrors: 0,
   externalAlertDates: [],
   emailAlertsEnabled: true,
-  whatsappAlertsEnabled: true
+  whatsappAlertsEnabled: true,
+  ntfyAlertsEnabled: true
 };
 
 function makeMovie(overrides: Partial<MovieRecord> = {}): MovieRecord {

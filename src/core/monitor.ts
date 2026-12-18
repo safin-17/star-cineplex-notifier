@@ -162,6 +162,7 @@ export async function runMonitorCheck(
           alertEmail: null,
           whatsappPhone: null,
           whatsappApiKey: null,
+          ntfyTopic: null,
           highAlertDates: [],
           highAlertMovieIds: [],
           notifyComingSoon: settings.notifyComingSoon,
@@ -214,6 +215,7 @@ export async function runMonitorCheck(
                   alertEmail: null,
                   whatsappPhone: null,
                   whatsappApiKey: null,
+                  ntfyTopic: null,
                   highAlertDates: [],
                   highAlertMovieIds: [],
                   notifyComingSoon: settings.notifyComingSoon,
@@ -393,6 +395,49 @@ export async function runMonitorCheck(
                     venueIds: Array.from(new Set(highShows.map((s) => s.venueId))),
                     showIds: highShows.map((s) => s.id),
                     summary: `High Alert WhatsApp failed (${highShows.length} show(s))`,
+                    bookingUrl: highEvent.bookingUrl,
+                    status: "failed",
+                    errorMessage: err instanceof Error ? err.message : String(err),
+                    createdAt: startedAt
+                  });
+                }
+              }
+            }
+
+            const ntfyTopic =
+              sub.ntfyTopic ||
+              (sub.chatId === defaultChatId
+                ? input.external.getDefaultNtfyTopic()
+                : null);
+
+            if (ntfyTopic && settings.ntfyAlertsEnabled) {
+              const ntfyKey = `ext_ntfy:${sub.chatId}:${event.dedupeKey}`;
+              if (!(await input.storage.hasNotificationKey(ntfyKey))) {
+                try {
+                  await input.external.sendNtfyEvent(highEvent, ntfyTopic);
+                  notificationsSent++;
+                  await input.storage.insertNotification({
+                    dedupeKey: ntfyKey,
+                    eventType: "external_ntfy",
+                    movieId: event.movie.id,
+                    movieTitle: event.movie.titleEn,
+                    venueIds: Array.from(new Set(highShows.map((s) => s.venueId))),
+                    showIds: highShows.map((s) => s.id),
+                    summary: `High Alert ntfy sent (${highShows.length} show(s))`,
+                    bookingUrl: highEvent.bookingUrl,
+                    status: "sent",
+                    errorMessage: null,
+                    createdAt: startedAt
+                  });
+                } catch (err) {
+                  await input.storage.insertNotification({
+                    dedupeKey: ntfyKey,
+                    eventType: "external_ntfy",
+                    movieId: event.movie.id,
+                    movieTitle: event.movie.titleEn,
+                    venueIds: Array.from(new Set(highShows.map((s) => s.venueId))),
+                    showIds: highShows.map((s) => s.id),
+                    summary: `High Alert ntfy failed (${highShows.length} show(s))`,
                     bookingUrl: highEvent.bookingUrl,
                     status: "failed",
                     errorMessage: err instanceof Error ? err.message : String(err),
