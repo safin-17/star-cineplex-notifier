@@ -211,56 +211,26 @@ export function formatWhatsAppAlert(event: DetectedEvent): string {
 export function formatNtfyAlert(event: DetectedEvent): {
   title: string;
   body: string;
-  clickUrl: string;
-  actions: string;
   tags: string;
   priority: "urgent" | "high";
 } {
   const sorted = sortShows(event.shows, event.venuesById);
   const asciiTitle = toAsciiHeader(event.movie.titleEn) || "Star Cineplex";
-  const title = `HIGH ALERT: ${asciiTitle} (${sorted.length} show${sorted.length === 1 ? "" : "s"})`;
-  const clickUrl = buildShowBookingUrl(sorted[0]!.id);
-  const movieUrl = buildMovieUrl(event.movie.slug);
-  const actions = `view, Open Seat Map, ${clickUrl}; view, All Showtimes, ${movieUrl}`;
+  const title = `URGENT: ${asciiTitle} Tickets Released!`;
 
-  const byDate = new Map<string, Map<string, ShowRecord[]>>();
-  for (const s of sorted.slice(0, 12)) {
-    let byVenue = byDate.get(s.showDate);
-    if (!byVenue) {
-      byVenue = new Map<string, ShowRecord[]>();
-      byDate.set(s.showDate, byVenue);
-    }
-    const list = byVenue.get(s.venueId) ?? [];
-    list.push(s);
-    byVenue.set(s.venueId, list);
-  }
-
-  const bodyLines: string[] = [];
-  for (const [date, byVenue] of byDate.entries()) {
-    bodyLines.push(`📅 ${formatAlertDateLabel(date)}`);
-    for (const [venueId, vShows] of byVenue.entries()) {
-      const code = event.venuesById[venueId]?.shortCode ?? venueId;
-      const slots = vShows
-        .map((s) => {
-          const icon = getSeatIntensityIcon(getSeatIntensity(s));
-          const seatLabel = formatSeatCountLabel(s);
-          const fmt = s.format && s.format !== "2D" ? ` ${s.format}` : "";
-          return `${icon} ${formatTime12h(s.showTime)}${fmt} (${seatLabel})`;
-        })
-        .join(" · ");
-      bodyLines.push(`📍 ${code}: ${slots}`);
-    }
-  }
-  if (sorted.length > 12) {
-    bodyLines.push(`+ ${sorted.length - 12} more show(s)`);
-  }
+  const uniqueDates = Array.from(new Set(sorted.map((s) => s.showDate))).sort();
+  const dateLabels = uniqueDates.map((d) => formatAlertDateLabel(d)).join(", ");
+  const uniqueBranches = Array.from(
+    new Set(sorted.map((s) => event.venuesById[s.venueId]?.shortCode ?? s.venueId))
+  );
+  const branchText = uniqueBranches.join(", ");
+  const showWord = sorted.length === 1 ? "show" : "shows";
+  const body = `🚨 ${dateLabels} tickets are LIVE now! ${sorted.length} ${showWord} open at ${branchText}. Book soon before seats sell out — check Telegram or Email!`;
 
   return {
     title,
-    body: bodyLines.join("\n"),
-    clickUrl,
-    actions,
-    tags: "rotating_light,ticket",
+    body,
+    tags: "rotating_light,fire",
     priority: "urgent"
   };
 }
@@ -521,8 +491,7 @@ export class ExternalAlertClient implements ExternalNotifier {
     await this.postNtfy(
       {
         title: "Star Cineplex High Alert Alarm Connected",
-        body: "Urgent ntfy alarm is working! Your chosen High Alerts will ring here with a direct link to the seat map.",
-        clickUrl: "https://starcineplex.com/",
+        body: "Urgent ntfy alarm is working! When your chosen High Alert dates open, you will get an urgent alarm here to book soon.",
         tags: "rotating_light,white_check_mark",
         priority: "urgent"
       },

@@ -568,7 +568,25 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
       fetchScheduleWindow: vi.fn(async () => 2)
     } as unknown as KicholeClient;
 
-    // 1. Non-owner user sets their own email
+    // 1. /myemail rejected in group for privacy, accepted in DM for any user
+    const groupEmailRes = await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 1,
+          from: { id: 5005 },
+          chat: { id: -100999, type: "supergroup", title: "Group" },
+          text: "/myemail friend@gmail.com"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect(groupEmailRes.action).toBe("/myemail:group_denied");
+    expect((await storage.getSubscriber("-100999"))?.alertEmail).toBeNull();
+
     await handleTelegramUpdate({
       update: {
         message: {
@@ -719,8 +737,13 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
     });
     expect(ntfyPayload.priority).toBe("urgent");
     expect(/^[\x20-\x7E]+$/.test(ntfyPayload.title)).toBe(true);
-    expect(ntfyPayload.clickUrl).toBe("https://starcineplex.com/shows/s-24/seats");
-    expect(ntfyPayload.body).toContain("🔥 3:00 PM 3D (15/200)");
+    expect(ntfyPayload.title).toContain("URGENT:");
+    expect("clickUrl" in ntfyPayload).toBe(false);
+    expect("actions" in ntfyPayload).toBe(false);
+    expect(ntfyPayload.body).not.toContain("http");
+    expect(ntfyPayload.body).toContain("Thu 24/12 tickets are LIVE now!");
+    expect(ntfyPayload.body).toContain("BSC");
+    expect(ntfyPayload.body).toContain("Book soon");
 
     const ntfyRequests: Array<{ url: string; headers?: HeadersInit; body?: string }> = [];
     const extFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

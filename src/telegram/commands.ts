@@ -894,6 +894,7 @@ export async function handleTelegramUpdate(
         return { handled: true, action: data };
       }
 
+      const isPrivateOwnerChat = chatId === String(authorizedChatId);
       if (data === "ha:clear") {
         sub =
           (await storage.updateSubscriber(chatId, {
@@ -905,11 +906,11 @@ export async function handleTelegramUpdate(
       } else if (data === "ha:test:email") {
         const toEmail =
           sub.alertEmail ||
-          (isOwner ? external?.getDefaultEmailTo() ?? null : null);
+          (isPrivateOwnerChat ? external?.getDefaultEmailTo() ?? null : null);
         if (!toEmail) {
           await telegram.answerCallbackQuery(
             cb.id,
-            "Set your email first with /myemail you@gmail.com"
+            "DM @MoviePagluu_bot /myemail you@gmail.com first."
           );
           return { handled: true, action: data };
         }
@@ -930,7 +931,7 @@ export async function handleTelegramUpdate(
         const waCreds =
           sub.whatsappPhone && sub.whatsappApiKey
             ? { phone: sub.whatsappPhone, apikey: sub.whatsappApiKey }
-            : isOwner
+            : isPrivateOwnerChat
               ? external?.getDefaultWhatsApp() ?? null
               : null;
         if (!waCreds) {
@@ -953,7 +954,7 @@ export async function handleTelegramUpdate(
       } else if (data === "ha:test:ntfy") {
         const topic =
           sub.ntfyTopic ||
-          (isOwner ? external?.getDefaultNtfyTopic() ?? null : null);
+          (isPrivateOwnerChat ? external?.getDefaultNtfyTopic() ?? null : null);
         if (!topic) {
           await telegram.answerCallbackQuery(
             cb.id,
@@ -981,7 +982,7 @@ export async function handleTelegramUpdate(
         defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,
         hasDefaultOwnerWa: external?.isWhatsAppConfigured() ?? false,
         hasDefaultOwnerNtfy: Boolean(external?.getDefaultNtfyTopic()),
-        isOwner,
+        isOwner: isPrivateOwnerChat,
         nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id, cbNote);
@@ -1641,6 +1642,15 @@ export async function handleTelegramUpdate(
         return { handled: true, action: "/myemail:off" };
       }
 
+      const chatType = (chat.type ?? "private").toLowerCase();
+      if (chatType === "group" || chatType === "supergroup") {
+        await telegram.sendMessage(
+          "🔒 For privacy, please DM me directly to set your personal email:\n<code>/myemail you@gmail.com</code>",
+          { chatId }
+        );
+        return { handled: true, action: "/myemail:group_denied" };
+      }
+
       if (!isValidEmail(raw)) {
         await telegram.sendMessage(
           "❌ Invalid email address. Example: <code>/myemail name@gmail.com</code>",
@@ -1898,7 +1908,7 @@ export async function handleTelegramUpdate(
         defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,
         hasDefaultOwnerWa: external?.isWhatsAppConfigured() ?? false,
         hasDefaultOwnerNtfy: Boolean(external?.getDefaultNtfyTopic()),
-        isOwner,
+        isOwner: chatId === String(authorizedChatId),
         nowUtcMs
       });
       await telegram.sendMessage(view.text, {
