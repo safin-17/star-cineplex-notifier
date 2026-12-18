@@ -628,6 +628,36 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
     expect(allCbs.every((c) => c.length <= 64)).toBe(true);
   });
 
+  it("rejects HTTP 200 Forbidden or HTML error pages from Gmail Apps Script webhook", async () => {
+    const forbiddenClient = new ExternalAlertClient(
+      {
+        EMAIL_WEBHOOK_URL: "https://script.google.com/macros/s/test/exec",
+        EMAIL_WEBHOOK_SECRET: "wrong"
+      },
+      {
+        fetchFn: vi.fn(async () => new Response("Forbidden", { status: 200 }))
+      }
+    );
+    await expect(forbiddenClient.sendTestEmail("a@b.com")).rejects.toThrow(
+      "Forbidden"
+    );
+
+    const htmlErrClient = new ExternalAlertClient(
+      {
+        EMAIL_WEBHOOK_URL: "https://script.google.com/macros/s/test/exec",
+        EMAIL_WEBHOOK_SECRET: "sec"
+      },
+      {
+        fetchFn: vi.fn(
+          async () => new Response("<!DOCTYPE html><html>Error</html>", { status: 200 })
+        )
+      }
+    );
+    await expect(htmlErrClient.sendTestEmail("a@b.com")).rejects.toThrow(
+      "HTML error page"
+    );
+  });
+
   it("displays 4-tier seat intensity icons, seat counts, sold-out upcoming shows, and removes 🎯 everywhere", () => {
     const plentyShow = makeShow({ id: "s-plenty", showTime: "10:30", availableSeats: 180, totalSeats: 200 });
     const fillingShow = makeShow({ id: "s-filling", showTime: "13:30", availableSeats: 80, totalSeats: 200 });

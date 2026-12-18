@@ -272,6 +272,19 @@ export class ExternalAlertClient implements ExternalNotifier {
         const errText = await res.text().catch(() => "");
         throw new Error(`Gmail webhook failed (${res.status}): ${errText.slice(0, 160)}`);
       }
+      const resText = (await res.text().catch(() => "")).trim();
+      const resLower = resText.toLowerCase();
+      if (
+        resLower === "forbidden" ||
+        resLower.startsWith("<!doctype") ||
+        resLower.startsWith("<html")
+      ) {
+        throw new Error(
+          resLower === "forbidden"
+            ? "Gmail webhook rejected secret (Forbidden)"
+            : "Gmail webhook returned an HTML error page"
+        );
+      }
       return;
     }
 
