@@ -206,15 +206,25 @@ export function formatEventMessage(
     );
   }
 
-  const inlineKeyboard: TelegramInlineKeyboard =
-    sortedShows.length > 0
-      ? [
-          [
-            { text: "🎟 Quick Book", url: buildShowBookingUrl(sortedShows[0]!.id) },
-            { text: "🎬 All Showtimes", url: buildMovieUrl(movie.slug) }
-          ]
-        ]
-      : [[{ text: "🎬 All Showtimes", url: buildMovieUrl(movie.slug) }]];
+  const inlineKeyboard: TelegramInlineKeyboard = [];
+  if (sortedShows.length >= 1 && sortedShows.length <= 4) {
+    const btns: TelegramInlineButton[] = sortedShows.map((s) => {
+      const code = venuesById[s.venueId]?.shortCode ?? "";
+      const icon = getSeatIntensityIcon(getSeatIntensity(s));
+      return {
+        text: `${icon} ${code ? `${code} · ` : ""}${formatTime12h(s.showTime)}`,
+        url: buildShowBookingUrl(s.id)
+      };
+    });
+    btns.push({ text: "🎬 All Showtimes", url: buildMovieUrl(movie.slug) });
+    for (let i = 0; i < btns.length; i += 2) {
+      inlineKeyboard.push(btns.slice(i, i + 2));
+    }
+  } else {
+    inlineKeyboard.push([
+      { text: "🎬 All Showtimes", url: buildMovieUrl(movie.slug) }
+    ]);
+  }
 
   return {
     text,

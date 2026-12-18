@@ -192,7 +192,43 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
     expect(formatted.text).toContain("🟢 plenty · 🟡 filling · 🔥 low · 🔴 sold out");
     expect(formatted.text).not.toContain("🎯");
     expect(formatted.inlineKeyboard).toHaveLength(1);
-    expect(formatted.inlineKeyboard[0]).toHaveLength(2);
+    expect(formatted.inlineKeyboard[0]).toHaveLength(1);
+    expect(formatted.inlineKeyboard[0]?.[0]?.text).toBe("🎬 All Showtimes");
+
+    // 3 shows across 3 branches -> every branch gets its own button + All Showtimes
+    const venues3: Record<string, VenueRecord> = {
+      "v-bsc": venues[0]!,
+      "v-sks": venues[1]!,
+      "v-ss": {
+        ...venues[1]!,
+        id: "v-ss",
+        shortCode: "SS",
+        nameEn: "Shimanto Shambhar, Dhanmondi 2"
+      }
+    };
+    const threeShowsFormatted = formatEventMessage({
+      dedupeKey: "k-3",
+      eventType: "show_reopened",
+      movie: doomsdayMovie,
+      shows: [
+        makeShow({ id: "s-bsc", venueId: "v-bsc", showTime: "14:05" }),
+        makeShow({ id: "s-ss", venueId: "v-ss", showTime: "13:40" }),
+        makeShow({ id: "s-sks", venueId: "v-sks", showTime: "13:45" })
+      ],
+      venuesById: venues3,
+      bookingUrl: "https://starcineplex.com/shows/s-bsc/seats",
+      summary: "summary"
+    });
+    const threeBtns = threeShowsFormatted.inlineKeyboard.flat();
+    expect(threeBtns.map((b) => b.url)).toEqual([
+      "https://starcineplex.com/shows/s-bsc/seats",
+      "https://starcineplex.com/shows/s-ss/seats",
+      "https://starcineplex.com/shows/s-sks/seats",
+      "https://starcineplex.com/movies/avengers-doomsday"
+    ]);
+    expect(threeBtns[0]?.text).toContain("BSC");
+    expect(threeBtns[1]?.text).toContain("SS");
+    expect(threeBtns[2]?.text).toContain("SKS");
 
     expect(formatted.text.length).toBeGreaterThan(1024);
     expect(getTelegramVisibleLength(formatted.text)).toBeLessThanOrEqual(1024);
