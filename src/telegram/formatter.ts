@@ -1344,7 +1344,7 @@ export function formatEmailSetupMessage(subscriber: SubscriberRecord): {
     "",
     "<b>3-Step Setup:</b>",
     "1. Send <code>/myemail yourname@gmail.com</code> in this private chat",
-    "2. Tap <b>🚨 High Alerts</b> to pick the dates or movies you want emailed",
+    "2. Tap <b>🚨 High Alerts</b> to pick the movies, dates &amp; branches you want emailed",
     "3. Tap <b>🧪 Test Email</b> to verify delivery",
     "",
     "• Remove: <code>/myemail off</code>",
@@ -1380,7 +1380,7 @@ export function formatNtfySetupMessage(subscriber: SubscriberRecord): {
     "1. Install the free <b>ntfy</b> app (Android / iPhone) or open <code>ntfy.sh</code> on PC",
     "2. Tap <b>+</b> and subscribe to your own private random topic (e.g. <code>cineplex-yourname-4821</code> — keep it secret!)",
     "3. Send <code>/myntfy cineplex-yourname-4821</code> in this private chat",
-    "4. Tap <b>🚨 High Alerts</b> to choose your urgent dates/movies, then tap <b>🔔 Test ntfy</b>",
+    "4. Tap <b>🚨 High Alerts</b> to choose your urgent movies, dates &amp; branches, then tap <b>🔔 Test ntfy</b>",
     "",
     "• Remove: <code>/myntfy off</code>",
     "<i>ntfy sends a loud urgent alarm (no links) telling you to book fast!</i>"
@@ -1408,7 +1408,7 @@ export function formatHighAlertsGuideMessage(): {
     ALERT_DIVIDER,
     "<b>📧 Email Alerts:</b>",
     "1. Send <code>/myemail yourname@gmail.com</code> in this private chat",
-    "2. Pick your target dates/movies in <b>🚨 High Alerts</b>",
+    "2. Pick your target movies, dates &amp; branches in <b>🚨 High Alerts</b>",
     "3. Tap <b>🧪 Test Email</b> to verify",
     "",
     "<b>🔔 ntfy Loud Phone Alarm (Free):</b>",
@@ -1429,6 +1429,7 @@ export function formatHighAlertsGuideMessage(): {
 export function formatHighAlertsHubMessage(input: {
   subscriber: SubscriberRecord;
   movies: MovieRecord[];
+  venues?: VenueRecord[];
   emailBackendReady: boolean;
   emailProvider: string | null;
   defaultOwnerEmail: string | null;
@@ -1441,6 +1442,7 @@ export function formatHighAlertsHubMessage(input: {
   const {
     subscriber,
     movies,
+    venues,
     emailBackendReady,
     emailProvider,
     defaultOwnerEmail,
@@ -1459,7 +1461,7 @@ export function formatHighAlertsHubMessage(input: {
         BOT_USERNAME +
         " so nobody else in this group sees your email or ntfy topic.",
       "",
-      "<blockquote><b>📧 Email Setup:</b>\n1. Tap <b>Setup / Test My Email</b> below\n2. Send <code>/myemail yourname@gmail.com</code> in DM\n3. Pick your High Alert dates or movies\n\n<b>🔔 ntfy Alarm Setup (Free loud phone alarm):</b>\n1. Install the free <b>ntfy</b> app (Android / iPhone) or open <code>ntfy.sh</code>\n2. Tap <b>+</b> and subscribe to a private topic (e.g. <code>cineplex-yourname-4821</code>)\n3. Tap <b>Setup / Test My ntfy</b> below and send <code>/myntfy your-topic</code></blockquote>",
+      "<blockquote><b>📧 Email Setup:</b>\n1. Tap <b>Setup / Test My Email</b> below\n2. Send <code>/myemail yourname@gmail.com</code> in DM\n3. Pick your High Alert movies, dates &amp; branches\n\n<b>🔔 ntfy Alarm Setup (Free loud phone alarm):</b>\n1. Install the free <b>ntfy</b> app (Android / iPhone) or open <code>ntfy.sh</code>\n2. Tap <b>+</b> and subscribe to a private topic (e.g. <code>cineplex-yourname-4821</code>)\n3. Tap <b>Setup / Test My ntfy</b> below and send <code>/myntfy your-topic</code></blockquote>",
       `<i>Tap any button below — Telegram will open your own private chat with @${BOT_USERNAME}!</i>`
     ];
 
@@ -1513,13 +1515,26 @@ export function formatHighAlertsHubMessage(input: {
   const movieSummary =
     activeMovies.length > 0 ? activeMovies.join(", ") : "Any movie";
 
+  const venueMap = new Map((venues ?? []).map((v) => [v.id, v.shortCode]));
+  const activeHighBranches = (subscriber.highAlertBranchIds ?? []).map(
+    (id) => venueMap.get(id) ?? id
+  );
+  const branchSummary =
+    activeHighBranches.length > 0
+      ? activeHighBranches.join(", ")
+      : subscriber.preferredBranchIds.length > 0
+        ? `Same as Telegram (${subscriber.preferredBranchIds.map((id) => venueMap.get(id) ?? id).join(", ")})`
+        : "Any branch";
+
   const isArmed =
-    activeDates.length > 0 || (subscriber.highAlertMovieIds ?? []).length > 0;
+    activeDates.length > 0 ||
+    (subscriber.highAlertMovieIds ?? []).length > 0 ||
+    (subscriber.highAlertBranchIds ?? []).length > 0;
 
   const lines = [
     "🚨 <b>High Alerts (Email &amp; ntfy Alarm)</b>",
     ALERT_DIVIDER,
-    `<blockquote>• <b>Status:</b> ${isArmed ? "🚨 Armed" : "⚪ Off (pick movies or dates below)"}\n• <b>High-Alert Movies:</b> ${escapeHtml(movieSummary)}\n• <b>High-Alert Dates:</b> ${escapeHtml(dateSummary)}\n• <b>Your Email:</b> ${escapeHtml(emailDisplay)}\n• <b>ntfy Alarm:</b> ${escapeHtml(ntfyDisplay)}\n• <b>WhatsApp:</b> ${escapeHtml(waDisplay)}</blockquote>`,
+    `<blockquote>• <b>Status:</b> ${isArmed ? "🚨 Armed" : "⚪ Off (pick movies, dates or branches below)"}\n• <b>High-Alert Movies:</b> ${escapeHtml(movieSummary)}\n• <b>High-Alert Dates:</b> ${escapeHtml(dateSummary)}\n• <b>High-Alert Branches:</b> ${escapeHtml(branchSummary)}\n• <b>Your Email:</b> ${escapeHtml(emailDisplay)}\n• <b>ntfy Alarm:</b> ${escapeHtml(ntfyDisplay)}\n• <b>WhatsApp:</b> ${escapeHtml(waDisplay)}</blockquote>`,
     "<i>Normal daily movie alerts stay in Telegram. Only your chosen High Alerts also send to Email &amp; ntfy alarm.</i>"
   ];
 
@@ -1535,14 +1550,20 @@ export function formatHighAlertsHubMessage(input: {
       }
     ],
     [
+      {
+        text: `📍 Pick Branches (${(subscriber.highAlertBranchIds ?? []).length})`,
+        callback_data: "ha:branches"
+      },
+      { text: "📖 Setup Guide", callback_data: "ha:guide" }
+    ],
+    [
       { text: "🧪 Test Email", callback_data: "ha:test:email" },
       { text: "🔔 Test ntfy", callback_data: "ha:test:ntfy" }
     ],
     [
-      { text: "📖 Setup Guide", callback_data: "ha:guide" },
-      { text: "♻️ Clear High Alerts", callback_data: "ha:clear" }
+      { text: "♻️ Clear High Alerts", callback_data: "ha:clear" },
+      { text: "« Settings", callback_data: "nav:settings" }
     ],
-    [{ text: "« Settings", callback_data: "nav:settings" }],
     ...buildQuickNavRows("settings")
   ];
 
@@ -1575,7 +1596,7 @@ export function formatHighAlertMoviesPicker(input: {
   const lines = [
     "🎬 <b>High-Alert Movies</b>",
     ALERT_DIVIDER,
-    "<blockquote>Tap movies below to mark them for Email &amp; WhatsApp High Alerts (leave empty for any movie on your chosen dates):</blockquote>"
+    "<blockquote>Tap movies below to mark them for Email &amp; ntfy High Alerts (leave empty for any movie on your chosen dates):</blockquote>"
   ];
 
   const inlineKeyboard: TelegramInlineKeyboard = [];
@@ -1589,7 +1610,8 @@ export function formatHighAlertMoviesPicker(input: {
 
   inlineKeyboard.push([
     { text: "« High Alerts", callback_data: "nav:highalerts" },
-    { text: "📅 Pick Dates", callback_data: "ha:dates" }
+    { text: "📅 Dates", callback_data: "ha:dates" },
+    { text: "📍 Branches", callback_data: "ha:branches" }
   ]);
 
   return { text: lines.join("\n"), inlineKeyboard };
@@ -1606,7 +1628,7 @@ export function formatHighAlertDatesPicker(input: {
   const lines = [
     "📅 <b>High-Alert Dates</b>",
     ALERT_DIVIDER,
-    "<blockquote>Tap dates below to mark them for Email &amp; WhatsApp High Alerts:</blockquote>"
+    "<blockquote>Tap dates below to mark them for Email &amp; ntfy High Alerts:</blockquote>"
   ];
 
   const inlineKeyboard: TelegramInlineKeyboard = [];
@@ -1620,7 +1642,50 @@ export function formatHighAlertDatesPicker(input: {
 
   inlineKeyboard.push([
     { text: "« High Alerts", callback_data: "nav:highalerts" },
-    { text: "🎬 Pick Movies", callback_data: "ha:movies" }
+    { text: "🎬 Movies", callback_data: "ha:movies" },
+    { text: "📍 Branches", callback_data: "ha:branches" }
+  ]);
+
+  return { text: lines.join("\n"), inlineKeyboard };
+}
+
+export function formatHighAlertBranchesPicker(input: {
+  subscriber: SubscriberRecord;
+  venues: VenueRecord[];
+}): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
+  const { subscriber, venues } = input;
+  const selected = new Set(subscriber.highAlertBranchIds ?? []);
+  const activeVenues = venues
+    .filter((v) => v.isActive)
+    .sort((a, b) => a.shortCode.localeCompare(b.shortCode));
+
+  const lines = [
+    "📍 <b>High-Alert Branches</b>",
+    ALERT_DIVIDER,
+    "<blockquote>Tap branches below so Email &amp; ntfy High Alerts fire ONLY for your chosen branch(es) (leave empty for any branch):</blockquote>"
+  ];
+
+  const inlineKeyboard: TelegramInlineKeyboard = [
+    [
+      {
+        text: selected.size === 0 ? "✅ Any Branch (All)" : "⬜ Any Branch (All)",
+        callback_data: "hab:all"
+      }
+    ]
+  ];
+
+  const btns: TelegramInlineButton[] = activeVenues.map((v) => ({
+    text: `${selected.has(v.id) ? "🚨 " : "⬜ "}${v.shortCode} · ${truncateLabel(v.nameEn, 18)}`,
+    callback_data: `hab:${v.id}`
+  }));
+  for (let i = 0; i < btns.length; i += 2) {
+    inlineKeyboard.push(btns.slice(i, i + 2));
+  }
+
+  inlineKeyboard.push([
+    { text: "« High Alerts", callback_data: "nav:highalerts" },
+    { text: "🎬 Movies", callback_data: "ha:movies" },
+    { text: "📅 Dates", callback_data: "ha:dates" }
   ]);
 
   return { text: lines.join("\n"), inlineKeyboard };

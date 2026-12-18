@@ -210,7 +210,8 @@ export class InMemoryStorageAdapter implements StorageAdapter {
           alertDisabledDates: [...s.alertDisabledDates],
           alertAllowedDates: [...s.alertAllowedDates],
           highAlertDates: [...s.highAlertDates],
-          highAlertMovieIds: [...s.highAlertMovieIds]
+          highAlertMovieIds: [...s.highAlertMovieIds],
+          highAlertBranchIds: [...s.highAlertBranchIds]
         }
       : null;
   }
@@ -225,7 +226,8 @@ export class InMemoryStorageAdapter implements StorageAdapter {
         alertDisabledDates: [...s.alertDisabledDates],
         alertAllowedDates: [...s.alertAllowedDates],
         highAlertDates: [...s.highAlertDates],
-        highAlertMovieIds: [...s.highAlertMovieIds]
+        highAlertMovieIds: [...s.highAlertMovieIds],
+        highAlertBranchIds: [...s.highAlertBranchIds]
       }));
   }
 
@@ -248,6 +250,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       ntfyTopic: sub.ntfyTopic ?? null,
       highAlertDates: [...(sub.highAlertDates ?? [])],
       highAlertMovieIds: [...(sub.highAlertMovieIds ?? [])],
+      highAlertBranchIds: [...(sub.highAlertBranchIds ?? [])],
       preferredSeatCount: Math.min(6, Math.max(1, Math.trunc(sub.preferredSeatCount)))
     };
     this.subscribers.set(copy.chatId, copy);
@@ -258,7 +261,8 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       alertDisabledDates: [...copy.alertDisabledDates],
       alertAllowedDates: [...copy.alertAllowedDates],
       highAlertDates: [...copy.highAlertDates],
-      highAlertMovieIds: [...copy.highAlertMovieIds]
+      highAlertMovieIds: [...copy.highAlertMovieIds],
+      highAlertBranchIds: [...copy.highAlertBranchIds]
     };
   }
 
@@ -290,6 +294,9 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       highAlertMovieIds: patch.highAlertMovieIds
         ? [...patch.highAlertMovieIds]
         : existing.highAlertMovieIds,
+      highAlertBranchIds: patch.highAlertBranchIds
+        ? [...patch.highAlertBranchIds]
+        : existing.highAlertBranchIds,
       updatedAt: patch.updatedAt ?? new Date().toISOString()
     });
   }

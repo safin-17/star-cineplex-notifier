@@ -248,6 +248,7 @@ export interface SubscriberRecord {
   ntfyTopic: string | null;
   highAlertDates: string[];
   highAlertMovieIds: string[];
+  highAlertBranchIds: string[];
   notifyComingSoon: boolean;
   notifyNewShowtime: boolean;
   notifyReopened: boolean;

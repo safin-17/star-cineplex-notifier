@@ -716,6 +716,7 @@ export class D1StorageAdapter implements StorageAdapter {
     ntfy_topic?: string | null;
     high_alert_dates?: string;
     high_alert_movie_ids?: string;
+    high_alert_branch_ids?: string;
     notify_coming_soon: number;
     notify_new_showtime: number;
     notify_reopened: number;
@@ -743,6 +744,7 @@ export class D1StorageAdapter implements StorageAdapter {
       ntfyTopic: r.ntfy_topic || null,
       highAlertDates: parseJsonStringArray(r.high_alert_dates),
       highAlertMovieIds: parseJsonStringArray(r.high_alert_movie_ids),
+      highAlertBranchIds: parseJsonStringArray(r.high_alert_branch_ids),
       notifyComingSoon: r.notify_coming_soon === 1,
       notifyNewShowtime: r.notify_new_showtime === 1,
       notifyReopened: r.notify_reopened === 1,
@@ -755,7 +757,7 @@ export class D1StorageAdapter implements StorageAdapter {
   async getSubscriber(chatId: string): Promise<SubscriberRecord | null> {
     const row = await this.db
       .prepare(
-        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, alert_disabled_dates, alert_allowed_dates, alert_email, whatsapp_phone, whatsapp_apikey, ntfy_topic, high_alert_dates, high_alert_movie_ids, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE chat_id = ? LIMIT 1"
+        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, alert_disabled_dates, alert_allowed_dates, alert_email, whatsapp_phone, whatsapp_apikey, ntfy_topic, high_alert_dates, high_alert_movie_ids, high_alert_branch_ids, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE chat_id = ? LIMIT 1"
       )
       .bind(String(chatId))
       .first<{
@@ -778,6 +780,7 @@ export class D1StorageAdapter implements StorageAdapter {
         ntfy_topic: string | null;
         high_alert_dates: string;
         high_alert_movie_ids: string;
+        high_alert_branch_ids: string;
         notify_coming_soon: number;
         notify_new_showtime: number;
         notify_reopened: number;
@@ -791,7 +794,7 @@ export class D1StorageAdapter implements StorageAdapter {
   async getActiveSubscribers(): Promise<SubscriberRecord[]> {
     const { results } = await this.db
       .prepare(
-        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, alert_disabled_dates, alert_allowed_dates, alert_email, whatsapp_phone, whatsapp_apikey, ntfy_topic, high_alert_dates, high_alert_movie_ids, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE is_active = 1 ORDER BY created_at ASC"
+        "SELECT chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, alert_disabled_dates, alert_allowed_dates, alert_email, whatsapp_phone, whatsapp_apikey, ntfy_topic, high_alert_dates, high_alert_movie_ids, high_alert_branch_ids, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at FROM subscribers WHERE is_active = 1 ORDER BY created_at ASC"
       )
       .all<{
         chat_id: string;
@@ -813,6 +816,7 @@ export class D1StorageAdapter implements StorageAdapter {
         ntfy_topic: string | null;
         high_alert_dates: string;
         high_alert_movie_ids: string;
+        high_alert_branch_ids: string;
         notify_coming_soon: number;
         notify_new_showtime: number;
         notify_reopened: number;
@@ -826,8 +830,8 @@ export class D1StorageAdapter implements StorageAdapter {
   async upsertSubscriber(sub: SubscriberRecord): Promise<SubscriberRecord> {
     await this.db
       .prepare(
-        `INSERT INTO subscribers (chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, alert_disabled_dates, alert_allowed_dates, alert_email, whatsapp_phone, whatsapp_apikey, ntfy_topic, high_alert_dates, high_alert_movie_ids, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO subscribers (chat_id, chat_type, title, preferred_branch_ids, preferred_seat_count, watchlist_movie_ids, watchlist_only, preferred_format, preferred_time_slot, weekend_only, max_price_bdt, alert_disabled_dates, alert_allowed_dates, alert_email, whatsapp_phone, whatsapp_apikey, ntfy_topic, high_alert_dates, high_alert_movie_ids, high_alert_branch_ids, notify_coming_soon, notify_new_showtime, notify_reopened, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(chat_id) DO UPDATE SET
            chat_type = excluded.chat_type,
            title = CASE WHEN excluded.title != '' THEN excluded.title ELSE subscribers.title END,
@@ -847,6 +851,7 @@ export class D1StorageAdapter implements StorageAdapter {
            ntfy_topic = excluded.ntfy_topic,
            high_alert_dates = excluded.high_alert_dates,
            high_alert_movie_ids = excluded.high_alert_movie_ids,
+           high_alert_branch_ids = excluded.high_alert_branch_ids,
            notify_coming_soon = excluded.notify_coming_soon,
            notify_new_showtime = excluded.notify_new_showtime,
            notify_reopened = excluded.notify_reopened,
@@ -873,6 +878,7 @@ export class D1StorageAdapter implements StorageAdapter {
         sub.ntfyTopic ?? null,
         JSON.stringify(sub.highAlertDates ?? []),
         JSON.stringify(sub.highAlertMovieIds ?? []),
+        JSON.stringify(sub.highAlertBranchIds ?? []),
         sub.notifyComingSoon ? 1 : 0,
         sub.notifyNewShowtime ? 1 : 0,
         sub.notifyReopened ? 1 : 0,
@@ -912,6 +918,9 @@ export class D1StorageAdapter implements StorageAdapter {
       highAlertMovieIds: patch.highAlertMovieIds
         ? [...patch.highAlertMovieIds]
         : existing.highAlertMovieIds,
+      highAlertBranchIds: patch.highAlertBranchIds
+        ? [...patch.highAlertBranchIds]
+        : existing.highAlertBranchIds,
       preferredSeatCount:
         patch.preferredSeatCount !== undefined
           ? Math.min(6, Math.max(1, Math.trunc(patch.preferredSeatCount)))

@@ -35,6 +35,7 @@ import {
   formatEmailSetupMessage,
   formatFiltersMessage,
   formatHelpMessage,
+  formatHighAlertBranchesPicker,
   formatHighAlertDatesPicker,
   formatHighAlertMoviesPicker,
   formatHighAlertsGuideMessage,
@@ -209,6 +210,7 @@ async function ensureSubscriber(
     ntfyTopic: null,
     highAlertDates: [],
     highAlertMovieIds: [],
+    highAlertBranchIds: [],
     notifyComingSoon: true,
     notifyNewShowtime: true,
     notifyReopened: true,
@@ -275,6 +277,7 @@ export async function handleTelegramUpdate(
         ntfyTopic: existing?.ntfyTopic ?? null,
         highAlertDates: existing?.highAlertDates ?? [],
         highAlertMovieIds: existing?.highAlertMovieIds ?? [],
+        highAlertBranchIds: existing?.highAlertBranchIds ?? [],
         notifyComingSoon: existing?.notifyComingSoon ?? true,
         notifyNewShowtime: existing?.notifyNewShowtime ?? true,
         notifyReopened: existing?.notifyReopened ?? true,
@@ -822,6 +825,7 @@ export async function handleTelegramUpdate(
       data === "nav:extalerts" ||
       data === "ha:movies" ||
       data === "ha:dates" ||
+      data === "ha:branches" ||
       data === "ha:clear" ||
       data === "ha:test:email" ||
       data === "ha:test:wa" ||
@@ -830,7 +834,8 @@ export async function handleTelegramUpdate(
       data === "ha:guide:email" ||
       data === "ha:guide:ntfy" ||
       data.startsWith("ham:") ||
-      data.startsWith("had:")
+      data.startsWith("had:") ||
+      data.startsWith("hab:")
     ) {
       const isGroupChat = isGroupChatType(chat.type);
       if (isGroupChat) {
@@ -856,9 +861,11 @@ export async function handleTelegramUpdate(
           data === "ha:test:wa" ||
           data === "ha:movies" ||
           data === "ha:dates" ||
+          data === "ha:branches" ||
           data === "ha:clear" ||
           data.startsWith("ham:") ||
-          data.startsWith("had:")
+          data.startsWith("had:") ||
+          data.startsWith("hab:")
         ) {
           await answerCallbackRedirectToDm(
             telegram,
@@ -870,10 +877,11 @@ export async function handleTelegramUpdate(
         }
       }
 
-      const [settings, movies, shows] = await Promise.all([
+      const [settings, movies, shows, venues] = await Promise.all([
         storage.getSettings(),
         storage.getMovies(),
-        storage.getShows()
+        storage.getShows(),
+        storage.getVenues()
       ]);
       let sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const todayDhaka = getDhakaDateString(nowUtcMs, 0);
@@ -949,6 +957,19 @@ export async function handleTelegramUpdate(
         return { handled: true, action: data };
       }
 
+      if (data === "ha:branches") {
+        const view = formatHighAlertBranchesPicker({ subscriber: sub, venues });
+        await telegram.answerCallbackQuery(cb.id);
+        await safeEditMessage(
+          telegram,
+          chatId,
+          messageId,
+          view.text,
+          view.inlineKeyboard
+        );
+        return { handled: true, action: data };
+      }
+
       if (data.startsWith("ham:")) {
         const movieId = data.slice("ham:".length).trim();
         const set = new Set(sub.highAlertMovieIds ?? []);
@@ -1010,12 +1031,51 @@ export async function handleTelegramUpdate(
         return { handled: true, action: data };
       }
 
+      if (data.startsWith("hab:")) {
+        const target = data.slice("hab:".length).trim();
+        if (target === "all") {
+          sub =
+            (await storage.updateSubscriber(chatId, {
+              highAlertBranchIds: [],
+              updatedAt: nowIso
+            })) ?? sub;
+          cbNote = "High Alerts: Any branch";
+        } else {
+          const set = new Set(sub.highAlertBranchIds ?? []);
+          const venueCode =
+            venues.find((v) => v.id === target)?.shortCode ?? target;
+          if (set.has(target)) {
+            set.delete(target);
+            cbNote = `Removed ${venueCode} from High Alerts`;
+          } else {
+            set.add(target);
+            cbNote = `Added ${venueCode} to High Alerts!`;
+          }
+          sub =
+            (await storage.updateSubscriber(chatId, {
+              highAlertBranchIds: Array.from(set),
+              updatedAt: nowIso
+            })) ?? sub;
+        }
+        const view = formatHighAlertBranchesPicker({ subscriber: sub, venues });
+        await telegram.answerCallbackQuery(cb.id, cbNote);
+        await safeEditMessage(
+          telegram,
+          chatId,
+          messageId,
+          view.text,
+          view.inlineKeyboard
+        );
+        return { handled: true, action: data };
+      }
+
       const isPrivateOwnerChat = chatId === String(authorizedChatId);
       if (data === "ha:clear") {
         sub =
           (await storage.updateSubscriber(chatId, {
             highAlertDates: [],
             highAlertMovieIds: [],
+            highAlertBranchIds: [],
             updatedAt: nowIso
           })) ?? sub;
         cbNote = "Cleared High Alerts";
@@ -1093,6 +1153,7 @@ export async function handleTelegramUpdate(
       const view = formatHighAlertsHubMessage({
         subscriber: sub,
         movies,
+        venues,
         emailBackendReady: external?.canSendEmail() ?? false,
         emailProvider: external?.getEmailProvider() ?? null,
         defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,
@@ -1426,6 +1487,7 @@ export async function handleTelegramUpdate(
         ntfyTopic: existing?.ntfyTopic ?? null,
         highAlertDates: existing?.highAlertDates ?? [],
         highAlertMovieIds: existing?.highAlertMovieIds ?? [],
+        highAlertBranchIds: existing?.highAlertBranchIds ?? [],
         notifyComingSoon: existing?.notifyComingSoon ?? true,
         notifyNewShowtime: existing?.notifyNewShowtime ?? true,
         notifyReopened: existing?.notifyReopened ?? true,
@@ -1452,10 +1514,14 @@ export async function handleTelegramUpdate(
           return { handled: true, action: "/start:setup_ntfy" };
         }
         if (startPayload === "highalerts") {
-          const movies = await storage.getMovies();
+          const [movies, venues] = await Promise.all([
+            storage.getMovies(),
+            storage.getVenues()
+          ]);
           const view = formatHighAlertsHubMessage({
             subscriber: sub,
             movies,
+            venues,
             emailBackendReady: external?.canSendEmail() ?? false,
             emailProvider: external?.getEmailProvider() ?? null,
             defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,
@@ -2015,9 +2081,10 @@ export async function handleTelegramUpdate(
     case "/extalert":
     case "/emailalert":
     case "/whatsappalert": {
-      const [settings, movies] = await Promise.all([
+      const [settings, movies, venues] = await Promise.all([
         storage.getSettings(),
-        storage.getMovies()
+        storage.getMovies(),
+        storage.getVenues()
       ]);
       let sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const todayDhaka = getDhakaDateString(nowUtcMs, 0);
@@ -2030,6 +2097,7 @@ export async function handleTelegramUpdate(
             (await storage.updateSubscriber(chatId, {
               highAlertDates: [],
               highAlertMovieIds: [],
+              highAlertBranchIds: [],
               updatedAt: nowIso
             })) ?? sub;
         } else {
@@ -2061,6 +2129,7 @@ export async function handleTelegramUpdate(
       const view = formatHighAlertsHubMessage({
         subscriber: sub,
         movies,
+        venues,
         emailBackendReady: external?.canSendEmail() ?? false,
         emailProvider: external?.getEmailProvider() ?? null,
         defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,

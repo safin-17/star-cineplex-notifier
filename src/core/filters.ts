@@ -161,7 +161,7 @@ export function matchHighAlertShows(
   event: Pick<DetectedEvent, "eventType" | "movie" | "shows">,
   sub: Pick<
     SubscriberRecord,
-    "preferredBranchIds" | "highAlertDates" | "highAlertMovieIds"
+    "preferredBranchIds" | "highAlertDates" | "highAlertMovieIds" | "highAlertBranchIds"
   >,
   todayDhaka?: string
 ): ShowRecord[] {
@@ -173,7 +173,8 @@ export function matchHighAlertShows(
     (d) => !todayDhaka || d >= todayDhaka
   );
   const movies = sub.highAlertMovieIds ?? [];
-  if (dates.length === 0 && movies.length === 0) {
+  const highBranches = sub.highAlertBranchIds ?? [];
+  if (dates.length === 0 && movies.length === 0 && highBranches.length === 0) {
     return [];
   }
 
@@ -182,8 +183,10 @@ export function matchHighAlertShows(
   }
 
   const dateSet = dates.length > 0 ? new Set(dates) : null;
+  const effectiveBranches =
+    highBranches.length > 0 ? highBranches : sub.preferredBranchIds;
   const branchSet =
-    sub.preferredBranchIds.length > 0 ? new Set(sub.preferredBranchIds) : null;
+    effectiveBranches.length > 0 ? new Set(effectiveBranches) : null;
 
   return event.shows.filter(
     (s) =>

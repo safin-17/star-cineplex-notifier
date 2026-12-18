@@ -444,6 +444,7 @@ describe("v2 feature pack", () => {
       ntfyTopic: null,
       highAlertDates: [],
       highAlertMovieIds: [],
+      highAlertBranchIds: [],
       notifyComingSoon: true,
       notifyNewShowtime: true,
       notifyReopened: true,

@@ -136,6 +136,7 @@ function makeSub(overrides: Partial<SubscriberRecord> = {}): SubscriberRecord {
     ntfyTopic: null,
     highAlertDates: [],
     highAlertMovieIds: [],
+    highAlertBranchIds: [],
     notifyComingSoon: true,
     notifyNewShowtime: true,
     notifyReopened: true,
@@ -1214,5 +1215,248 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
     expect(String(sentPayloads[sentPayloads.length - 1]!.body.text)).toContain(
       "High Alerts (Email &amp; ntfy Alarm)"
     );
+  });
+
+  it("filters Email & ntfy High Alerts by chosen branch(es) alongside movie & date and supports ha:branches/hab:* callbacks", async () => {
+    const storage = new InMemoryStorageAdapter();
+    await storage.upsertVenues(venues);
+    await storage.upsertMovies([doomsdayMovie]);
+
+    const sub = makeSub({
+      chatId: "6006",
+      preferredBranchIds: ["v-bsc", "v-sks"],
+      alertEmail: "branchfan@gmail.com",
+      ntfyTopic: "cineplex-branchfan-1111",
+      highAlertMovieIds: [doomsdayMovie.id],
+      highAlertDates: ["2026-12-24"],
+      highAlertBranchIds: ["v-bsc"]
+    });
+
+    const bscShow24 = makeShow({ id: "s-bsc-24", venueId: "v-bsc", showDate: "2026-12-24" });
+    const sksShow24 = makeShow({ id: "s-sks-24", venueId: "v-sks", showDate: "2026-12-24" });
+    const bscShow25 = makeShow({ id: "s-bsc-25", venueId: "v-bsc", showDate: "2026-12-25" });
+
+    // 1. matchHighAlertShows returns ONLY v-bsc on 2026-12-24 for Doomsday
+    const matched = matchHighAlertShows(
+      {
+        eventType: "movie_bookable",
+        movie: doomsdayMovie,
+        shows: [bscShow24, sksShow24, bscShow25]
+      },
+      sub,
+      "2026-12-18"
+    );
+    expect(matched.map((s) => s.id)).toEqual(["s-bsc-24"]);
+
+    // Returns empty if only v-sks opens on 2026-12-24
+    const matchedOtherBranch = matchHighAlertShows(
+      {
+        eventType: "movie_bookable",
+        movie: doomsdayMovie,
+        shows: [sksShow24]
+      },
+      sub,
+      "2026-12-18"
+    );
+    expect(matchedOtherBranch).toEqual([]);
+
+    // 2. End-to-end runMonitorCheck: SKS-only opening does NOT fire Email/ntfy; BSC opening fires both for BSC only
+    await storage.upsertSubscriber(sub);
+    await storage.updateSettings({
+      isSeeded: true,
+      emailAlertsEnabled: true,
+      ntfyAlertsEnabled: true,
+      lastVenuesSyncAt: NOW_ISO
+    });
+
+    const telegramCalls: string[] = [];
+    const emailCalls: Array<{ to?: string; showIds: string[] }> = [];
+    const ntfyCalls: Array<{ topic?: string; showIds: string[] }> = [];
+    const fakeExternal = {
+      isEmailConfigured: () => true,
+      canSendEmail: () => true,
+      getEmailProvider: () => null,
+      isWhatsAppConfigured: () => false,
+      getDefaultEmailTo: () => null,
+      getDefaultWhatsApp: () => null,
+      getDefaultNtfyTopic: () => null,
+      sendEmailEvent: vi.fn(async (ev: { shows: Array<{ id: string }> }, toEmail?: string) => {
+        emailCalls.push({ to: toEmail, showIds: ev.shows.map((s) => s.id) });
+      }),
+      sendWhatsAppEvent: vi.fn(async () => {}),
+      sendNtfyEvent: vi.fn(async (ev: { shows: Array<{ id: string }> }, topic?: string) => {
+        ntfyCalls.push({ topic, showIds: ev.shows.map((s) => s.id) });
+      }),
+      sendTestEmail: vi.fn(async () => {}),
+      sendTestWhatsApp: vi.fn(async () => {}),
+      sendTestNtfy: vi.fn(async () => {})
+    };
+
+    const sksOnlyClient = {
+      fetchVenues: vi.fn(async () => venues),
+      fetchMovies: vi.fn(async () => [doomsdayMovie]),
+      fetchShows: vi.fn(async () => [sksShow24]),
+      fetchScheduleWindow: vi.fn(async () => 2)
+    } as unknown as KicholeClient;
+
+    await runMonitorCheck({
+      storage,
+      client: sksOnlyClient,
+      telegram: {
+        getDefaultChatId: () => "1001",
+        sendDetectedEvent: async (ev) => {
+          telegramCalls.push(ev.movie.id);
+        },
+        sendSystemMessage: async () => {}
+      },
+      external: fakeExternal,
+      nowUtcMs: NOW_UTC,
+      forceRun: true
+    });
+    expect(telegramCalls.length).toBeGreaterThanOrEqual(1);
+    expect(emailCalls.length).toBe(0);
+    expect(ntfyCalls.length).toBe(0);
+
+    const bscAddedClient = {
+      fetchVenues: vi.fn(async () => venues),
+      fetchMovies: vi.fn(async () => [doomsdayMovie]),
+      fetchShows: vi.fn(async () => [sksShow24, bscShow24]),
+      fetchScheduleWindow: vi.fn(async () => 2)
+    } as unknown as KicholeClient;
+
+    await runMonitorCheck({
+      storage,
+      client: bscAddedClient,
+      telegram: {
+        getDefaultChatId: () => "1001",
+        sendDetectedEvent: async (ev) => {
+          telegramCalls.push(ev.movie.id);
+        },
+        sendSystemMessage: async () => {}
+      },
+      external: fakeExternal,
+      nowUtcMs: NOW_UTC + 60_000,
+      forceRun: true
+    });
+    expect(emailCalls).toEqual([{ to: "branchfan@gmail.com", showIds: ["s-bsc-24"] }]);
+    expect(ntfyCalls).toEqual([{ topic: "cineplex-branchfan-1111", showIds: ["s-bsc-24"] }]);
+
+    // 3. Telegram callback test for ha:branches, hab:<id>, hab:all, and ha:clear
+    const sentPayloads: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const telegram = new TelegramClient({
+      botToken: "test-token",
+      chatId: "1001",
+      fetchFn: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        sentPayloads.push({
+          url: String(input),
+          body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+        });
+        return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+      })
+    });
+
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-ha-branches",
+          from: { id: 6006 },
+          data: "ha:branches",
+          message: { message_id: 20, chat: { id: 6006, type: "private" } }
+        }
+      },
+      storage,
+      telegram,
+      client: bscAddedClient,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    const pickerMarkup = sentPayloads[sentPayloads.length - 1]!.body.reply_markup as {
+      inline_keyboard: Array<Array<{ callback_data?: string }>>;
+    };
+    const branchCbDatas = pickerMarkup.inline_keyboard
+      .flat()
+      .map((b) => b.callback_data)
+      .filter((d): d is string => Boolean(d));
+    expect(branchCbDatas.every((d) => Buffer.byteLength(d, "utf8") <= 64)).toBe(true);
+    expect(branchCbDatas).toContain("hab:v-sks");
+
+    // Toggle v-sks on
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-hab-sks",
+          from: { id: 6006 },
+          data: "hab:v-sks",
+          message: { message_id: 20, chat: { id: 6006, type: "private" } }
+        }
+      },
+      storage,
+      telegram,
+      client: bscAddedClient,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect((await storage.getSubscriber("6006"))?.highAlertBranchIds).toEqual([
+      "v-bsc",
+      "v-sks"
+    ]);
+
+    // Check hub shows BSC, SKS
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-nav-ha",
+          from: { id: 6006 },
+          data: "nav:highalerts",
+          message: { message_id: 20, chat: { id: 6006, type: "private" } }
+        }
+      },
+      storage,
+      telegram,
+      client: bscAddedClient,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect(String(sentPayloads[sentPayloads.length - 1]!.body.text)).toContain("BSC, SKS");
+
+    // hab:all clears highAlertBranchIds
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-hab-all",
+          from: { id: 6006 },
+          data: "hab:all",
+          message: { message_id: 20, chat: { id: 6006, type: "private" } }
+        }
+      },
+      storage,
+      telegram,
+      client: bscAddedClient,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect((await storage.getSubscriber("6006"))?.highAlertBranchIds).toEqual([]);
+
+    // Re-add branch then ha:clear clears movies, dates, and branches
+    await storage.updateSubscriber("6006", { highAlertBranchIds: ["v-bsc"] });
+    await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-ha-clear",
+          from: { id: 6006 },
+          data: "ha:clear",
+          message: { message_id: 20, chat: { id: 6006, type: "private" } }
+        }
+      },
+      storage,
+      telegram,
+      client: bscAddedClient,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    const clearedSub = await storage.getSubscriber("6006");
+    expect(clearedSub?.highAlertMovieIds).toEqual([]);
+    expect(clearedSub?.highAlertDates).toEqual([]);
+    expect(clearedSub?.highAlertBranchIds).toEqual([]);
   });
 });
