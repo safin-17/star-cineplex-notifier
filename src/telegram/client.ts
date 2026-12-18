@@ -165,11 +165,14 @@ export class TelegramClient implements TelegramNotifier {
 
   async answerCallbackQuery(
     callbackQueryId: string,
-    text?: string
+    text?: string,
+    options?: { url?: string; showAlert?: boolean }
   ): Promise<void> {
     await this.postMethod("answerCallbackQuery", {
       callback_query_id: callbackQueryId,
-      ...(text ? { text } : {})
+      ...(text ? { text } : {}),
+      ...(options?.url ? { url: options.url } : {}),
+      ...(options?.showAlert ? { show_alert: true } : {})
     });
   }
 

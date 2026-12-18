@@ -34,6 +34,12 @@ import type {
   VenueRecord
 } from "../core/types.js";
 
+export const BOT_USERNAME = "MoviePagluu_bot";
+
+export function buildBotDeepLink(startParam: string): string {
+  return `https://t.me/${BOT_USERNAME}?start=${encodeURIComponent(startParam)}`;
+}
+
 export interface TelegramInlineButton {
   text: string;
   url?: string;
@@ -1324,6 +1330,102 @@ export function formatAlertDaysMessage(input: {
   return { text: lines.join("\n"), inlineKeyboard };
 }
 
+export function formatEmailSetupMessage(subscriber: SubscriberRecord): {
+  text: string;
+  inlineKeyboard: TelegramInlineKeyboard;
+} {
+  const current = subscriber.alertEmail
+    ? `<b>${escapeHtml(subscriber.alertEmail)}</b>`
+    : "<i>Not set</i>";
+  const text = [
+    "📧 <b>Personal High-Alert Email</b>",
+    ALERT_DIVIDER,
+    `Current: ${current}`,
+    "",
+    "<b>3-Step Setup:</b>",
+    "1. Send <code>/myemail yourname@gmail.com</code> in this private chat",
+    "2. Tap <b>🚨 High Alerts</b> to pick the dates or movies you want emailed",
+    "3. Tap <b>🧪 Test Email</b> to verify delivery",
+    "",
+    "• Remove: <code>/myemail off</code>",
+    "<i>Only your chosen High Alerts go to Email; normal alerts stay in Telegram. Already in a group? Send <code>/alertdays only 24/12</code> here so DM won't duplicate daily group alerts.</i>"
+  ].join("\n");
+
+  const inlineKeyboard: TelegramInlineKeyboard = [
+    [
+      { text: "🚨 High Alerts", callback_data: "nav:highalerts" },
+      ...(subscriber.alertEmail
+        ? [{ text: "🧪 Test Email", callback_data: "ha:test:email" }]
+        : [])
+    ],
+    [{ text: "🔔 Setup ntfy Alarm", callback_data: "ha:guide:ntfy" }]
+  ];
+
+  return { text, inlineKeyboard };
+}
+
+export function formatNtfySetupMessage(subscriber: SubscriberRecord): {
+  text: string;
+  inlineKeyboard: TelegramInlineKeyboard;
+} {
+  const current = subscriber.ntfyTopic
+    ? `<b>${escapeHtml(subscriber.ntfyTopic)}</b>`
+    : "<i>Not set</i>";
+  const text = [
+    "🔔 <b>Personal High-Alert Phone Alarm (ntfy.sh — Free)</b>",
+    ALERT_DIVIDER,
+    `Current Topic: ${current}`,
+    "",
+    "<b>4-Step Setup:</b>",
+    "1. Install the free <b>ntfy</b> app (Android / iPhone) or open <code>ntfy.sh</code> on PC",
+    "2. Tap <b>+</b> and subscribe to your own private random topic (e.g. <code>cineplex-yourname-4821</code> — keep it secret!)",
+    "3. Send <code>/myntfy cineplex-yourname-4821</code> in this private chat",
+    "4. Tap <b>🚨 High Alerts</b> to choose your urgent dates/movies, then tap <b>🔔 Test ntfy</b>",
+    "",
+    "• Remove: <code>/myntfy off</code>",
+    "<i>ntfy sends a loud urgent alarm (no links) telling you to book fast!</i>"
+  ].join("\n");
+
+  const inlineKeyboard: TelegramInlineKeyboard = [
+    [
+      { text: "🚨 High Alerts", callback_data: "nav:highalerts" },
+      ...(subscriber.ntfyTopic
+        ? [{ text: "🔔 Test ntfy", callback_data: "ha:test:ntfy" }]
+        : [])
+    ],
+    [{ text: "📧 Setup Email", callback_data: "ha:guide:email" }]
+  ];
+
+  return { text, inlineKeyboard };
+}
+
+export function formatHighAlertsGuideMessage(): {
+  text: string;
+  inlineKeyboard: TelegramInlineKeyboard;
+} {
+  const text = [
+    "📖 <b>High Alerts Setup Guide</b>",
+    ALERT_DIVIDER,
+    "<b>📧 Email Alerts:</b>",
+    "1. Send <code>/myemail yourname@gmail.com</code> in this private chat",
+    "2. Pick your target dates/movies in <b>🚨 High Alerts</b>",
+    "3. Tap <b>🧪 Test Email</b> to verify",
+    "",
+    "<b>🔔 ntfy Loud Phone Alarm (Free):</b>",
+    "1. Install the <b>ntfy</b> app (Android / iPhone) or open <code>ntfy.sh</code>",
+    "2. Tap <b>+</b> and subscribe to a private topic (e.g. <code>cineplex-yourname-4821</code>)",
+    "3. Send <code>/myntfy cineplex-yourname-4821</code> in this private chat",
+    "4. Tap <b>🔔 Test ntfy</b> to hear the urgent alarm",
+    "",
+    "<i>Tip: Using the bot in a group too? Send <code>/alertdays only 24/12</code> in DM so your DM only fires High Alerts without duplicate daily group messages.</i>"
+  ].join("\n");
+
+  return {
+    text,
+    inlineKeyboard: [[{ text: "« Back to High Alerts", callback_data: "nav:highalerts" }]]
+  };
+}
+
 export function formatHighAlertsHubMessage(input: {
   subscriber: SubscriberRecord;
   movies: MovieRecord[];
@@ -1333,6 +1435,7 @@ export function formatHighAlertsHubMessage(input: {
   hasDefaultOwnerWa: boolean;
   hasDefaultOwnerNtfy: boolean;
   isOwner: boolean;
+  isGroupChat?: boolean;
   nowUtcMs: number;
 }): { text: string; inlineKeyboard: TelegramInlineKeyboard } {
   const {
@@ -1344,8 +1447,37 @@ export function formatHighAlertsHubMessage(input: {
     hasDefaultOwnerWa,
     hasDefaultOwnerNtfy,
     isOwner,
+    isGroupChat,
     nowUtcMs
   } = input;
+
+  if (isGroupChat) {
+    const lines = [
+      "🚨 <b>Personal High Alerts (Email &amp; ntfy Alarm)</b>",
+      ALERT_DIVIDER,
+      "Email &amp; ntfy alarms are <b>private per person</b> — configure yours in DM with @" +
+        BOT_USERNAME +
+        " so nobody else in this group sees your email or ntfy topic.",
+      "",
+      "<blockquote><b>📧 Email Setup:</b>\n1. Tap <b>Setup / Test My Email</b> below\n2. Send <code>/myemail yourname@gmail.com</code> in DM\n3. Pick your High Alert dates or movies\n\n<b>🔔 ntfy Alarm Setup (Free loud phone alarm):</b>\n1. Install the free <b>ntfy</b> app (Android / iPhone) or open <code>ntfy.sh</code>\n2. Tap <b>+</b> and subscribe to a private topic (e.g. <code>cineplex-yourname-4821</code>)\n3. Tap <b>Setup / Test My ntfy</b> below and send <code>/myntfy your-topic</code></blockquote>",
+      `<i>Tap any button below — Telegram will open your own private chat with @${BOT_USERNAME}!</i>`
+    ];
+
+    const inlineKeyboard: TelegramInlineKeyboard = [
+      [
+        { text: "📧 Setup / Test My Email", url: buildBotDeepLink("setup_email") },
+        { text: "🔔 Setup / Test My ntfy", url: buildBotDeepLink("setup_ntfy") }
+      ],
+      [
+        { text: "🚨 Manage My High Alerts in DM", url: buildBotDeepLink("highalerts") }
+      ],
+      [{ text: "« Settings", callback_data: "nav:settings" }],
+      ...buildQuickNavRows("settings")
+    ];
+
+    return { text: lines.join("\n"), inlineKeyboard };
+  }
+
   const todayDhaka = getDhakaDateString(nowUtcMs, 0);
   const movieMap = new Map(movies.map((m) => [m.id, m.titleEn]));
 
@@ -1407,9 +1539,10 @@ export function formatHighAlertsHubMessage(input: {
       { text: "🔔 Test ntfy", callback_data: "ha:test:ntfy" }
     ],
     [
-      { text: "♻️ Clear High Alerts", callback_data: "ha:clear" },
-      { text: "« Settings", callback_data: "nav:settings" }
+      { text: "📖 Setup Guide", callback_data: "ha:guide" },
+      { text: "♻️ Clear High Alerts", callback_data: "ha:clear" }
     ],
+    [{ text: "« Settings", callback_data: "nav:settings" }],
     ...buildQuickNavRows("settings")
   ];
 
@@ -1505,8 +1638,8 @@ export function formatHelpMessage(isOwner = true): string {
     "",
     "<b>Alerts &amp; Filters:</b>",
     "/alertdays — Mute any day or filter ONLY specific days (e.g. <code>/alertdays only 24/12</code>, <code>/alertdays mute today</code>)",
-    "/highalerts — Choose movies &amp; dates for Email/ntfy High Alerts",
-    "/myemail &lt;email|off&gt; — Set your email for High Alerts",
+    "/highalerts — Personal Email &amp; ntfy High Alerts (opens in DM from groups)",
+    "/myemail &lt;email|off&gt; — Set your private High-Alert email (DM only)",
     "/myntfy &lt;topic|off&gt; — Loud phone alarm via ntfy app (DM only)",
     "/mywhatsapp &lt;phone&gt; &lt;key|off&gt; — Set CallMeBot WhatsApp (DM only)",
     "/watch — Watchlist &amp; show alerts",

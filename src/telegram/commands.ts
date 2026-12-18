@@ -25,19 +25,24 @@ import type {
 import type { StorageAdapter } from "../db/interface.js";
 import { TelegramApiError, type TelegramClient } from "./client.js";
 import {
+  BOT_USERNAME,
+  buildBotDeepLink,
   buildQuickNavRows,
   escapeHtml,
   formatAlertDaysMessage,
   formatBranchesMessage,
   formatComingSoonMessage,
+  formatEmailSetupMessage,
   formatFiltersMessage,
   formatHelpMessage,
   formatHighAlertDatesPicker,
   formatHighAlertMoviesPicker,
+  formatHighAlertsGuideMessage,
   formatHighAlertsHubMessage,
   formatMovieInfoMessage,
   formatMovieShowtimesMessage,
   formatNowShowingMessage,
+  formatNtfySetupMessage,
   formatSettingsHubMessage,
   formatShowWatchPickerMessage,
   formatStatusMessage,
@@ -213,6 +218,26 @@ async function ensureSubscriber(
   });
 }
 
+function isGroupChatType(chatType?: string): boolean {
+  const t = (chatType ?? "private").toLowerCase();
+  return t === "group" || t === "supergroup";
+}
+
+async function answerCallbackRedirectToDm(
+  telegram: TelegramClient,
+  callbackQueryId: string,
+  startParam: string,
+  fallbackText: string
+): Promise<void> {
+  try {
+    await telegram.answerCallbackQuery(callbackQueryId, undefined, {
+      url: buildBotDeepLink(startParam)
+    });
+  } catch {
+    await telegram.answerCallbackQuery(callbackQueryId, fallbackText);
+  }
+}
+
 export async function handleTelegramUpdate(
   input: HandleTelegramUpdateInput
 ): Promise<{ handled: boolean; action?: string }> {
@@ -260,8 +285,19 @@ export async function handleTelegramUpdate(
 
       await telegram
         .sendMessage(
-          `🍿 <b>Star Cineplex Notifier added to ${escapeHtml(chatLabel(m.chat))}!</b>\n\nI will alert this group when Star Cineplex tickets open.\nTap the tabs below to browse movies or filter branches:`,
-          { chatId, inlineKeyboard: buildQuickNavRows() }
+          `🍿 <b>Star Cineplex Notifier added to ${escapeHtml(chatLabel(m.chat))}!</b>\n\nI will alert this group when Star Cineplex tickets open.\n\n🚨 Want personal Email or ntfy phone alarms? Each member can tap the button below to set up privately in DM:\nTap the tabs below to browse movies or filter branches:`,
+          {
+            chatId,
+            inlineKeyboard: [
+              [
+                {
+                  text: "🚨 Setup My Email / ntfy (DM)",
+                  url: buildBotDeepLink("highalerts")
+                }
+              ],
+              ...buildQuickNavRows()
+            ]
+          }
         )
         .catch(() => {});
 
@@ -790,9 +826,50 @@ export async function handleTelegramUpdate(
       data === "ha:test:email" ||
       data === "ha:test:wa" ||
       data === "ha:test:ntfy" ||
+      data === "ha:guide" ||
+      data === "ha:guide:email" ||
+      data === "ha:guide:ntfy" ||
       data.startsWith("ham:") ||
       data.startsWith("had:")
     ) {
+      const isGroupChat = isGroupChatType(chat.type);
+      if (isGroupChat) {
+        if (data === "ha:test:email") {
+          await answerCallbackRedirectToDm(
+            telegram,
+            cb.id,
+            "setup_email",
+            `Opening @${BOT_USERNAME} DM to setup/test your Email...`
+          );
+          return { handled: true, action: "ha:test:email:group_redirect" };
+        }
+        if (data === "ha:test:ntfy") {
+          await answerCallbackRedirectToDm(
+            telegram,
+            cb.id,
+            "setup_ntfy",
+            `Opening @${BOT_USERNAME} DM to setup/test your ntfy...`
+          );
+          return { handled: true, action: "ha:test:ntfy:group_redirect" };
+        }
+        if (
+          data === "ha:test:wa" ||
+          data === "ha:movies" ||
+          data === "ha:dates" ||
+          data === "ha:clear" ||
+          data.startsWith("ham:") ||
+          data.startsWith("had:")
+        ) {
+          await answerCallbackRedirectToDm(
+            telegram,
+            cb.id,
+            "highalerts",
+            `Opening @${BOT_USERNAME} DM for your personal High Alerts...`
+          );
+          return { handled: true, action: `${data}:group_redirect` };
+        }
+      }
+
       const [settings, movies, shows] = await Promise.all([
         storage.getSettings(),
         storage.getMovies(),
@@ -801,6 +878,45 @@ export async function handleTelegramUpdate(
       let sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const todayDhaka = getDhakaDateString(nowUtcMs, 0);
       let cbNote: string | undefined;
+
+      if (!isGroupChat) {
+        if (data === "ha:guide") {
+          const view = formatHighAlertsGuideMessage();
+          await telegram.answerCallbackQuery(cb.id);
+          await safeEditMessage(
+            telegram,
+            chatId,
+            messageId,
+            view.text,
+            view.inlineKeyboard
+          );
+          return { handled: true, action: data };
+        }
+        if (data === "ha:guide:email") {
+          const view = formatEmailSetupMessage(sub);
+          await telegram.answerCallbackQuery(cb.id);
+          await safeEditMessage(
+            telegram,
+            chatId,
+            messageId,
+            view.text,
+            view.inlineKeyboard
+          );
+          return { handled: true, action: data };
+        }
+        if (data === "ha:guide:ntfy") {
+          const view = formatNtfySetupMessage(sub);
+          await telegram.answerCallbackQuery(cb.id);
+          await safeEditMessage(
+            telegram,
+            chatId,
+            messageId,
+            view.text,
+            view.inlineKeyboard
+          );
+          return { handled: true, action: data };
+        }
+      }
 
       if (data === "ha:movies") {
         const view = formatHighAlertMoviesPicker({
@@ -983,6 +1099,7 @@ export async function handleTelegramUpdate(
         hasDefaultOwnerWa: external?.isWhatsAppConfigured() ?? false,
         hasDefaultOwnerNtfy: Boolean(external?.getDefaultNtfyTopic()),
         isOwner: isPrivateOwnerChat,
+        isGroupChat,
         nowUtcMs
       });
       await telegram.answerCallbackQuery(cb.id, cbNote);
@@ -1316,6 +1433,46 @@ export async function handleTelegramUpdate(
         createdAt: existing?.createdAt ?? nowIso,
         updatedAt: nowIso
       });
+      const startPayload = (args[0] ?? "").trim().toLowerCase();
+      if (!isGroupChatType(chat.type)) {
+        if (startPayload === "setup_email") {
+          const view = formatEmailSetupMessage(sub);
+          await telegram.sendMessage(view.text, {
+            chatId,
+            inlineKeyboard: view.inlineKeyboard
+          });
+          return { handled: true, action: "/start:setup_email" };
+        }
+        if (startPayload === "setup_ntfy") {
+          const view = formatNtfySetupMessage(sub);
+          await telegram.sendMessage(view.text, {
+            chatId,
+            inlineKeyboard: view.inlineKeyboard
+          });
+          return { handled: true, action: "/start:setup_ntfy" };
+        }
+        if (startPayload === "highalerts") {
+          const movies = await storage.getMovies();
+          const view = formatHighAlertsHubMessage({
+            subscriber: sub,
+            movies,
+            emailBackendReady: external?.canSendEmail() ?? false,
+            emailProvider: external?.getEmailProvider() ?? null,
+            defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,
+            hasDefaultOwnerWa: external?.isWhatsAppConfigured() ?? false,
+            hasDefaultOwnerNtfy: Boolean(external?.getDefaultNtfyTopic()),
+            isOwner: chatId === String(authorizedChatId),
+            isGroupChat: false,
+            nowUtcMs
+          });
+          await telegram.sendMessage(view.text, {
+            chatId,
+            inlineKeyboard: view.inlineKeyboard
+          });
+          return { handled: true, action: "/start:highalerts" };
+        }
+      }
+
       await telegram.sendMessage(
         `✅ <b>Subscribed to Star Cineplex Ticket Alerts!</b>\n\nTap any tab below to browse movies or filter branches:\n\n${formatHelpMessage(isOwner)}`,
         { chatId, inlineKeyboard: buildQuickNavRows() }
@@ -1601,29 +1758,8 @@ export async function handleTelegramUpdate(
       const settings = await storage.getSettings();
       let sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const raw = args[0]?.trim() ?? "";
-
-      if (!raw) {
-        const current = sub.alertEmail
-          ? `<b>${escapeHtml(sub.alertEmail)}</b>`
-          : "<i>Not set</i>";
-        await telegram.sendMessage(
-          `📧 <b>Personal High-Alert Email</b>\n━━━━━━━━━━━━━━\nCurrent: ${current}\n\n• Set: <code>/myemail you@gmail.com</code>\n• Remove: <code>/myemail off</code>\n\n<i>Only your chosen High Alerts (/highalerts) are sent to email; all normal alerts stay in Telegram.</i>`,
-          {
-            chatId,
-            inlineKeyboard: [
-              [
-                { text: "🚨 High Alerts", callback_data: "nav:highalerts" },
-                ...(sub.alertEmail
-                  ? [{ text: "🧪 Test Email", callback_data: "ha:test:email" }]
-                  : [])
-              ]
-            ]
-          }
-        );
-        return { handled: true, action: "/myemail" };
-      }
-
       const low = raw.toLowerCase();
+
       if (low === "off" || low === "clear" || low === "remove" || low === "none") {
         sub =
           (await storage.updateSubscriber(chatId, {
@@ -1642,13 +1778,31 @@ export async function handleTelegramUpdate(
         return { handled: true, action: "/myemail:off" };
       }
 
-      const chatType = (chat.type ?? "private").toLowerCase();
-      if (chatType === "group" || chatType === "supergroup") {
+      if (isGroupChatType(chat.type)) {
         await telegram.sendMessage(
-          "🔒 For privacy, please DM me directly to set your personal email:\n<code>/myemail you@gmail.com</code>",
-          { chatId }
+          `🔒 <b>Personal Email Setup (Private DM)</b>\n━━━━━━━━━━━━━━\nEmail alerts are private per member so nobody in the group sees your email.\n\n<b>How to set up:</b>\n1. Tap the button below to open your private chat with @${BOT_USERNAME}\n2. Send <code>/myemail yourname@gmail.com</code>\n3. Choose your High Alert dates/movies in <b>🚨 High Alerts</b>`,
+          {
+            chatId,
+            inlineKeyboard: [
+              [
+                {
+                  text: "📧 Setup / Test My Email in DM",
+                  url: buildBotDeepLink("setup_email")
+                }
+              ]
+            ]
+          }
         );
         return { handled: true, action: "/myemail:group_denied" };
+      }
+
+      if (!raw) {
+        const view = formatEmailSetupMessage(sub);
+        await telegram.sendMessage(view.text, {
+          chatId,
+          inlineKeyboard: view.inlineKeyboard
+        });
+        return { handled: true, action: "/myemail" };
       }
 
       if (!isValidEmail(raw)) {
@@ -1706,10 +1860,15 @@ export async function handleTelegramUpdate(
         return { handled: true, action: "/mywhatsapp:off" };
       }
 
-      if (chatType === "group" || chatType === "supergroup") {
+      if (isGroupChatType(chat.type)) {
         await telegram.sendMessage(
-          "🔒 For privacy, please DM me directly to set your personal WhatsApp number &amp; CallMeBot API key:\n<code>/mywhatsapp 8801XXXXXXXXX &lt;apikey&gt;</code>",
-          { chatId }
+          `🔒 For privacy, please DM @${BOT_USERNAME} directly to set your personal WhatsApp number &amp; CallMeBot API key:\n<code>/mywhatsapp 8801XXXXXXXXX &lt;apikey&gt;</code>`,
+          {
+            chatId,
+            inlineKeyboard: [
+              [{ text: "🔒 Open Private DM", url: buildBotDeepLink("highalerts") }]
+            ]
+          }
         );
         return { handled: true, action: "/mywhatsapp:group_denied" };
       }
@@ -1794,32 +1953,30 @@ export async function handleTelegramUpdate(
         return { handled: true, action: "/myntfy:off" };
       }
 
-      if (chatType === "group" || chatType === "supergroup") {
+      if (isGroupChatType(chat.type)) {
         await telegram.sendMessage(
-          "🔒 For privacy, please DM me directly to set your private ntfy topic:\n<code>/myntfy cineplex-yourname-8392</code>",
-          { chatId }
+          `🔒 <b>Personal ntfy Alarm Setup (Private DM)</b>\n━━━━━━━━━━━━━━\nYour ntfy topic is private so nobody in the group sees it.\n\n<b>How to set up (Free):</b>\n1. Install the <b>ntfy</b> app (Android / iPhone) or open <code>ntfy.sh</code>\n2. Tap <b>+</b> and subscribe to a private topic (e.g. <code>cineplex-yourname-4821</code>)\n3. Tap the button below to open your DM with @${BOT_USERNAME} and send <code>/myntfy your-topic</code>`,
+          {
+            chatId,
+            inlineKeyboard: [
+              [
+                {
+                  text: "🔔 Setup / Test My ntfy in DM",
+                  url: buildBotDeepLink("setup_ntfy")
+                }
+              ]
+            ]
+          }
         );
         return { handled: true, action: "/myntfy:group_denied" };
       }
 
       if (!raw) {
-        const current = sub.ntfyTopic
-          ? `<b>${escapeHtml(sub.ntfyTopic)}</b>`
-          : "<i>Not set</i>";
-        await telegram.sendMessage(
-          `🔔 <b>Personal High-Alert Phone Alarm (ntfy.sh — Free)</b>\n━━━━━━━━━━━━━━\nCurrent Topic: ${current}\n\n<b>30-Second Setup:</b>\n1. Install the free <b>ntfy</b> app (Android / iPhone) or open <code>ntfy.sh</code> on PC\n2. Tap <b>+</b> and subscribe to a private random topic (e.g. <code>cineplex-safin-8392</code>)\n3. Send <code>/myntfy cineplex-safin-8392</code> here\n\n• Remove: <code>/myntfy off</code>`,
-          {
-            chatId,
-            inlineKeyboard: [
-              [
-                { text: "🚨 High Alerts", callback_data: "nav:highalerts" },
-                ...(sub.ntfyTopic
-                  ? [{ text: "🔔 Test ntfy", callback_data: "ha:test:ntfy" }]
-                  : [])
-              ]
-            ]
-          }
-        );
+        const view = formatNtfySetupMessage(sub);
+        await telegram.sendMessage(view.text, {
+          chatId,
+          inlineKeyboard: view.inlineKeyboard
+        });
         return { handled: true, action: "/myntfy" };
       }
 
@@ -1864,8 +2021,9 @@ export async function handleTelegramUpdate(
       ]);
       let sub = await ensureSubscriber(storage, chat, settings, nowIso);
       const todayDhaka = getDhakaDateString(nowUtcMs, 0);
+      const isGroupChat = isGroupChatType(chat.type);
 
-      if (args.length > 0) {
+      if (!isGroupChat && args.length > 0) {
         const first = args[0]!.toLowerCase();
         if (first === "clear" || first === "off" || first === "reset") {
           sub =
@@ -1908,7 +2066,8 @@ export async function handleTelegramUpdate(
         defaultOwnerEmail: external?.getDefaultEmailTo() ?? null,
         hasDefaultOwnerWa: external?.isWhatsAppConfigured() ?? false,
         hasDefaultOwnerNtfy: Boolean(external?.getDefaultNtfyTopic()),
-        isOwner: chatId === String(authorizedChatId),
+        isOwner: !isGroupChat && chatId === String(authorizedChatId),
+        isGroupChat,
         nowUtcMs
       });
       await telegram.sendMessage(view.text, {

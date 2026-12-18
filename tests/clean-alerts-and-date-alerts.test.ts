@@ -960,4 +960,259 @@ describe("clean alerts, day filters & free Email/WhatsApp alerts", () => {
       settingsHub.inlineKeyboard.flat().some((b) => b.callback_data === "nav:highalerts")
     ).toBe(true);
   });
+
+  it("redirects group users to private DM for Email/ntfy setup & test and handles /start deep links in DM", async () => {
+    const storage = new InMemoryStorageAdapter();
+    await storage.upsertVenues(venues);
+    await storage.upsertMovies([doomsdayMovie]);
+
+    const sentPayloads: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      sentPayloads.push({
+        url: String(input),
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+      });
+      return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+    });
+    const telegram = new TelegramClient({
+      botToken: "test-token",
+      chatId: "1001",
+      fetchFn: mockFetch
+    });
+    const client = {
+      fetchVenues: vi.fn(async () => venues),
+      fetchMovies: vi.fn(async () => [doomsdayMovie]),
+      fetchShows: vi.fn(async () => []),
+      fetchScheduleWindow: vi.fn(async () => 2)
+    } as unknown as KicholeClient;
+
+    const sendTestEmail = vi.fn(async () => {});
+    const sendTestNtfy = vi.fn(async () => {});
+    const external = {
+      isEmailConfigured: () => true,
+      canSendEmail: () => true,
+      getEmailProvider: () => null,
+      getDefaultEmailTo: () => "owner@gmail.com",
+      isWhatsAppConfigured: () => false,
+      getDefaultWhatsApp: () => null,
+      getDefaultNtfyTopic: () => "owner-secret-topic",
+      sendTestEmail,
+      sendTestNtfy,
+      sendTestWhatsApp: vi.fn(async () => {}),
+      sendEmailEvent: vi.fn(async () => {}),
+      sendWhatsAppEvent: vi.fn(async () => {}),
+      sendNtfyEvent: vi.fn(async () => {})
+    };
+
+    // 1. /highalerts in supergroup shows Email + ntfy setup instructions and DM deep-link URL buttons (no ha:test:*)
+    await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 10,
+          from: { id: 5005 },
+          chat: { id: -100888, type: "supergroup", title: "Movie Squad" },
+          text: "/highalerts"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    const groupHubPayload = sentPayloads[sentPayloads.length - 1]!.body;
+    expect(String(groupHubPayload.text)).toContain("Email Setup");
+    expect(String(groupHubPayload.text)).toContain("ntfy Alarm Setup");
+    const groupHubButtons = (
+      groupHubPayload.reply_markup as {
+        inline_keyboard: Array<Array<{ text: string; url?: string; callback_data?: string }>>;
+      }
+    ).inline_keyboard.flat();
+    expect(
+      groupHubButtons.some(
+        (b) => b.url === "https://t.me/MoviePagluu_bot?start=setup_email"
+      )
+    ).toBe(true);
+    expect(
+      groupHubButtons.some(
+        (b) => b.url === "https://t.me/MoviePagluu_bot?start=setup_ntfy"
+      )
+    ).toBe(true);
+    expect(
+      groupHubButtons.some(
+        (b) => b.url === "https://t.me/MoviePagluu_bot?start=highalerts"
+      )
+    ).toBe(true);
+    expect(groupHubButtons.some((b) => b.callback_data?.startsWith("ha:test:"))).toBe(false);
+
+    // 2. Legacy ha:test:email & ha:test:ntfy callbacks in supergroup redirect to DM via answerCallbackQuery url
+    const emailCbRes = await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-email-grp",
+          from: { id: 1001 },
+          data: "ha:test:email",
+          message: {
+            message_id: 10,
+            chat: { id: -100888, type: "supergroup", title: "Movie Squad" }
+          }
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect(emailCbRes.action).toBe("ha:test:email:group_redirect");
+    expect(sendTestEmail).not.toHaveBeenCalled();
+    expect(sentPayloads[sentPayloads.length - 1]!.url).toContain("answerCallbackQuery");
+    expect(sentPayloads[sentPayloads.length - 1]!.body.url).toBe(
+      "https://t.me/MoviePagluu_bot?start=setup_email"
+    );
+
+    const ntfyCbRes = await handleTelegramUpdate({
+      update: {
+        callback_query: {
+          id: "cb-ntfy-grp",
+          from: { id: 5005 },
+          data: "ha:test:ntfy",
+          message: {
+            message_id: 10,
+            chat: { id: -100888, type: "supergroup", title: "Movie Squad" }
+          }
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect(ntfyCbRes.action).toBe("ha:test:ntfy:group_redirect");
+    expect(sendTestNtfy).not.toHaveBeenCalled();
+    expect(sentPayloads[sentPayloads.length - 1]!.body.url).toBe(
+      "https://t.me/MoviePagluu_bot?start=setup_ntfy"
+    );
+
+    // 3. /myemail and /myntfy (even without args) in supergroup redirect to private DM with deep-link buttons
+    const myEmailNoArgs = await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 11,
+          from: { id: 5005 },
+          chat: { id: -100888, type: "supergroup", title: "Movie Squad" },
+          text: "/myemail"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect(myEmailNoArgs.action).toBe("/myemail:group_denied");
+    const emailDeniedButtons = (
+      sentPayloads[sentPayloads.length - 1]!.body.reply_markup as {
+        inline_keyboard: Array<Array<{ url?: string }>>;
+      }
+    ).inline_keyboard.flat();
+    expect(emailDeniedButtons[0]?.url).toBe(
+      "https://t.me/MoviePagluu_bot?start=setup_email"
+    );
+
+    const myNtfyNoArgs = await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 12,
+          from: { id: 5005 },
+          chat: { id: -100888, type: "supergroup", title: "Movie Squad" },
+          text: "/myntfy"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect(myNtfyNoArgs.action).toBe("/myntfy:group_denied");
+    const ntfyDeniedButtons = (
+      sentPayloads[sentPayloads.length - 1]!.body.reply_markup as {
+        inline_keyboard: Array<Array<{ url?: string }>>;
+      }
+    ).inline_keyboard.flat();
+    expect(ntfyDeniedButtons[0]?.url).toBe(
+      "https://t.me/MoviePagluu_bot?start=setup_ntfy"
+    );
+
+    // 4. Deep-link /start payloads in private DM open the setup guides and personal hub
+    const startEmailRes = await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 13,
+          from: { id: 5005 },
+          chat: { id: 5005, type: "private", first_name: "Friend" },
+          text: "/start setup_email"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect(startEmailRes.action).toBe("/start:setup_email");
+    expect(String(sentPayloads[sentPayloads.length - 1]!.body.text)).toContain(
+      "/myemail yourname@gmail.com"
+    );
+
+    const startNtfyRes = await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 14,
+          from: { id: 5005 },
+          chat: { id: 5005, type: "private", first_name: "Friend" },
+          text: "/start setup_ntfy"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect(startNtfyRes.action).toBe("/start:setup_ntfy");
+    expect(String(sentPayloads[sentPayloads.length - 1]!.body.text)).toContain(
+      "/myntfy cineplex-yourname-4821"
+    );
+
+    const startHubRes = await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 15,
+          from: { id: 5005 },
+          chat: { id: 5005, type: "private", first_name: "Friend" },
+          text: "/start highalerts"
+        }
+      },
+      storage,
+      telegram,
+      client,
+      external,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect(startHubRes.action).toBe("/start:highalerts");
+    expect(String(sentPayloads[sentPayloads.length - 1]!.body.text)).toContain(
+      "High Alerts (Email &amp; ntfy Alarm)"
+    );
+  });
 });
