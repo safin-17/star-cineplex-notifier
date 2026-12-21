@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { KicholeClient } from "../src/core/kichole.js";
 import { runMonitorCheck } from "../src/core/monitor.js";
 import type {
+  DetectedEvent,
   MovieRecord,
   RawShowAvailability,
   ShowRecord,
@@ -559,5 +560,182 @@ describe("multi-user & Telegram group support", () => {
       authorizedChatId: "1001"
     });
     expect(client.fetchShowAvailability).toHaveBeenCalledTimes(0);
+  });
+
+  it("stops sending alerts and show-watch alerts to owner DM after /stop even when all subscribers are inactive", async () => {
+    const storage = new InMemoryStorageAdapter();
+    await storage.upsertVenues(venues);
+    const movie: MovieRecord = {
+      id: "m-stop-test",
+      slug: "stop-test",
+      titleEn: "Stop Test Movie",
+      titleBn: "Stop Test",
+      synopsisEn: "",
+      posterUrl: null,
+      trailerUrl: null,
+      releaseDate: "2026-12-05",
+      localReleaseDate: "2026-12-05",
+      bdReleaseMode: "now-showing",
+      releaseClassification: "NowShowing",
+      language: "en",
+      certificate: "",
+      genres: [],
+      duration: 120,
+      firstSeenAt: NOW_ISO,
+      lastSeenAt: NOW_ISO,
+      wasEverBookable: true
+    };
+    const makeShow = (id: string, venueId: string, showTime = "15:00"): ShowRecord => ({
+      id,
+      movieId: movie.id,
+      venueId,
+      showDate: "2026-12-05",
+      showTime,
+      format: "2D",
+      language: "en",
+      status: "Selling",
+      salesChannel: "Both",
+      totalSeats: 100,
+      availableSeats: 50,
+      onlineSeats: 100,
+      cutoffMinutes: 60,
+      minPriceBdt: 400,
+      maxPriceBdt: 600,
+      isBookable: true,
+      firstSeenAt: NOW_ISO,
+      lastSeenAt: NOW_ISO,
+      lastBookableAt: NOW_ISO
+    });
+    await storage.upsertMovies([movie]);
+    await storage.updateSettings({ isSeeded: true, lastVenuesSyncAt: NOW_ISO });
+
+    // Owner DM starts active, group is inactive
+    const apiState = {
+      shows: [makeShow("s-seed", "v-bsc")]
+    };
+    const client = {
+      fetchVenues: vi.fn(async () => venues),
+      fetchMovies: vi.fn(async () => [movie]),
+      fetchShows: vi.fn(async () => apiState.shows),
+      fetchScheduleWindow: vi.fn(async () => 2)
+    } as unknown as KicholeClient;
+
+    const sentEvents: Array<{ chatId: string }> = [];
+    const systemMsgs: Array<{ chatId: string; text: string }> = [];
+    const telegramNotifier = {
+      getDefaultChatId: () => "1001",
+      sendDetectedEvent: vi.fn(async (_ev: DetectedEvent, chatId?: string) => {
+        sentEvents.push({ chatId: String(chatId ?? "") });
+      }),
+      sendSystemMessage: vi.fn(async (text: string, chatId?: string) => {
+        systemMsgs.push({ chatId: String(chatId ?? ""), text });
+      })
+    };
+
+    const telegramClient = new TelegramClient({
+      botToken: "test-token",
+      chatId: "1001",
+      fetchFn: vi.fn(async () => new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 }))
+    });
+
+    // Seed owner subscriber + inactive group + a show watch for owner
+    await storage.upsertSubscriber({
+      chatId: "1001",
+      chatType: "private",
+      title: "Owner",
+      preferredBranchIds: [],
+      preferredSeatCount: 2,
+      watchlistMovieIds: [],
+      watchlistOnly: false,
+      preferredFormat: "all",
+      preferredTimeSlot: "all",
+      weekendOnly: false,
+      maxPriceBdt: null,
+      alertDisabledDates: [],
+      alertAllowedDates: [],
+      alertEmail: null,
+      whatsappPhone: null,
+      whatsappApiKey: null,
+      ntfyTopic: null,
+      highAlertDates: [],
+      highAlertMovieIds: [],
+      highAlertBranchIds: [],
+      notifyComingSoon: true,
+      notifyNewShowtime: true,
+      notifyReopened: true,
+      isActive: true,
+      createdAt: NOW_ISO,
+      updatedAt: NOW_ISO
+    });
+    await storage.upsertShowWatch({
+      chatId: "1001",
+      showId: "s-watch-1",
+      lowSeatThreshold: 30,
+      lastAlertedState: "",
+      createdAt: NOW_ISO
+    });
+
+    // Owner runs /stop in private DM
+    await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 10,
+          from: { id: 1001 },
+          chat: { id: 1001, type: "private", first_name: "Owner" },
+          text: "/stop"
+        }
+      },
+      storage,
+      telegram: telegramClient,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC
+    });
+    expect((await storage.getSubscriber("1001"))?.isActive).toBe(false);
+    expect(await storage.getActiveSubscribers()).toHaveLength(0);
+
+    // New bookable show + low-seat watched show arrive while 0 subscribers are active
+    apiState.shows = [
+      makeShow("s-seed", "v-bsc"),
+      makeShow("s-new-open", "v-bsc", "18:00"),
+      { ...makeShow("s-watch-1", "v-bsc", "20:00"), availableSeats: 10 }
+    ];
+    await runMonitorCheck({
+      client,
+      storage,
+      telegram: telegramNotifier,
+      nowUtcMs: NOW_UTC + 60_000,
+      forceRun: true
+    });
+    expect(sentEvents).toHaveLength(0);
+    expect(systemMsgs).toHaveLength(0);
+
+    // Owner runs /start again -> receives subsequent new show alert
+    await handleTelegramUpdate({
+      update: {
+        message: {
+          message_id: 11,
+          from: { id: 1001 },
+          chat: { id: 1001, type: "private", first_name: "Owner" },
+          text: "/start"
+        }
+      },
+      storage,
+      telegram: telegramClient,
+      client,
+      authorizedChatId: "1001",
+      nowUtcMs: NOW_UTC + 120_000
+    });
+    expect((await storage.getSubscriber("1001"))?.isActive).toBe(true);
+
+    apiState.shows.push(makeShow("s-after-start", "v-sks", "21:00"));
+    await runMonitorCheck({
+      client,
+      storage,
+      telegram: telegramNotifier,
+      nowUtcMs: NOW_UTC + 180_000,
+      forceRun: true
+    });
+    expect(sentEvents).toEqual([{ chatId: "1001" }]);
   });
 });

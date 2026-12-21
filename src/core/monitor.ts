@@ -198,36 +198,38 @@ export async function runMonitorCheck(
         const recipients: SubscriberRecord[] =
           activeSubscribers.length > 0
             ? activeSubscribers
-            : [
-                {
-                  chatId: defaultChatId ?? "",
-                  chatType: "private",
-                  title: "Owner",
-                  preferredBranchIds: settings.preferredBranchIds,
-                  preferredSeatCount: settings.preferredSeatCount,
-                  watchlistMovieIds: [],
-                  watchlistOnly: false,
-                  preferredFormat: "all",
-                  preferredTimeSlot: "all",
-                  weekendOnly: false,
-                  maxPriceBdt: null,
-                  alertDisabledDates: [],
-                  alertAllowedDates: [],
-                  alertEmail: null,
-                  whatsappPhone: null,
-                  whatsappApiKey: null,
-                  ntfyTopic: null,
-                  highAlertDates: [],
-                  highAlertMovieIds: [],
-                  highAlertBranchIds: [],
-                  notifyComingSoon: settings.notifyComingSoon,
-                  notifyNewShowtime: settings.notifyNewShowtime,
-                  notifyReopened: settings.notifyReopened,
-                  isActive: true,
-                  createdAt: startedAt,
-                  updatedAt: startedAt
-                }
-              ];
+            : !defaultChatId
+              ? [
+                  {
+                    chatId: "",
+                    chatType: "private",
+                    title: "Owner",
+                    preferredBranchIds: settings.preferredBranchIds,
+                    preferredSeatCount: settings.preferredSeatCount,
+                    watchlistMovieIds: [],
+                    watchlistOnly: false,
+                    preferredFormat: "all",
+                    preferredTimeSlot: "all",
+                    weekendOnly: false,
+                    maxPriceBdt: null,
+                    alertDisabledDates: [],
+                    alertAllowedDates: [],
+                    alertEmail: null,
+                    whatsappPhone: null,
+                    whatsappApiKey: null,
+                    ntfyTopic: null,
+                    highAlertDates: [],
+                    highAlertMovieIds: [],
+                    highAlertBranchIds: [],
+                    notifyComingSoon: settings.notifyComingSoon,
+                    notifyNewShowtime: settings.notifyNewShowtime,
+                    notifyReopened: settings.notifyReopened,
+                    isActive: true,
+                    createdAt: startedAt,
+                    updatedAt: startedAt
+                  }
+                ]
+              : [];
 
         for (const sub of recipients) {
           if (telegramCallsMade >= maxTelegramCallsPerRun) break;
@@ -523,6 +525,13 @@ export async function runMonitorCheck(
           continue;
         }
 
+        if (!subMap.has(watch.chatId)) {
+          const watchSub = await input.storage.getSubscriber(watch.chatId);
+          if (watchSub && !watchSub.isActive) {
+            continue;
+          }
+        }
+
         const icon = getSeatIntensityIcon(getSeatIntensity(show));
         const seatLabel = formatSeatCountLabel(show);
 
@@ -574,7 +583,8 @@ export async function runMonitorCheck(
     // Recovery alert if we previously crossed the error threshold
     if (
       settings.consecutiveErrors >= CONSECUTIVE_ERROR_ALERT_THRESHOLD &&
-      input.telegram
+      input.telegram &&
+      (!defaultChatId || activeSubscribers.some((s) => s.chatId === defaultChatId))
     ) {
       await input.telegram
         .sendSystemMessage(
@@ -644,11 +654,17 @@ export async function runMonitorCheck(
       nextErrorCount === CONSECUTIVE_ERROR_ALERT_THRESHOLD &&
       input.telegram
     ) {
-      await input.telegram
-        .sendSystemMessage(
-          `⚠️ <b>Star Cineplex Monitor Alert</b>\n${nextErrorCount} consecutive API check failures.\nLast error: <code>${errorMessage.slice(0, 200)}</code>`
-        )
-        .catch(() => {});
+      const defaultChatId = input.telegram.getDefaultChatId?.();
+      const ownerSub = defaultChatId
+        ? await input.storage.getSubscriber(defaultChatId)
+        : null;
+      if (!ownerSub || ownerSub.isActive) {
+        await input.telegram
+          .sendSystemMessage(
+            `⚠️ <b>Star Cineplex Monitor Alert</b>\n${nextErrorCount} consecutive API check failures.\nLast error: <code>${errorMessage.slice(0, 200)}</code>`
+          )
+          .catch(() => {});
+      }
     }
 
     return {
